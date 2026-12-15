@@ -1,0 +1,132 @@
+Timing is on.
+Pager usage is off.
+CREATE EXTENSION
+Time: 1.817 ms
+psql:/workspace/db/phase3/02_indexing_and_pageinspect.sql:9: NOTICE:  extension "pageinspect" already exists, skipping
+DROP INDEX
+Time: 13.723 ms
+psql:/workspace/db/phase3/02_indexing_and_pageinspect.sql:12: NOTICE:  index "idx_p3_hash_client_msg_id" does not exist, skipping
+DROP INDEX
+Time: 0.327 ms
+DROP INDEX
+Time: 0.312 ms
+psql:/workspace/db/phase3/02_indexing_and_pageinspect.sql:13: NOTICE:  index "idx_p3_rejected_wide_messages" does not exist, skipping
+CREATE INDEX
+Time: 166.284 ms
+CREATE INDEX
+Time: 270.382 ms
+ANALYZE
+Time: 337.533 ms
+=========================================================================
+1. B-TREE VS HASH COMPARISON (EQUALITY LOOKUP & SIZE)
+=========================================================================
+          index_name           | index_size |  bytes   
+-------------------------------+------------+----------
+ idx_messages_channel_timeline | 14 MB      | 14336000
+ idx_p3_messages_sender_sent   | 7232 kB    |  7405568
+ idx_p3_btree_client_msg_id    | 5568 kB    |  5701632
+ idx_p3_hash_client_msg_id     | 5136 kB    |  5259264
+(4 rows)
+
+Time: 11.123 ms
+SELECT 1
+Time: 8.449 ms
+--- Equality lookup using Hash Index (forcing hash comparison) ---
+SET
+Time: 0.310 ms
+DROP INDEX
+Time: 2.875 ms
+                                                               QUERY PLAN                                                               
+----------------------------------------------------------------------------------------------------------------------------------------
+ Index Scan using idx_p3_hash_client_msg_id on messages  (cost=28.50..36.52 rows=1 width=118) (actual time=0.022..0.023 rows=1 loops=1)
+   Index Cond: (client_message_id = (InitPlan 1).col1)
+   Buffers: shared hit=3, local hit=1
+   InitPlan 1
+     ->  Seq Scan on p3_sample_key  (cost=0.00..28.50 rows=1850 width=16) (actual time=0.006..0.007 rows=1 loops=1)
+           Buffers: local hit=1
+ Planning:
+   Buffers: shared hit=26
+ Planning Time: 0.315 ms
+ Execution Time: 0.040 ms
+(10 rows)
+
+Time: 1.924 ms
+--- Equality lookup using B-Tree Index ---
+CREATE INDEX
+Time: 103.742 ms
+DROP INDEX
+Time: 3.444 ms
+                                                               QUERY PLAN                                                                
+-----------------------------------------------------------------------------------------------------------------------------------------
+ Index Scan using idx_p3_btree_client_msg_id on messages  (cost=28.92..36.94 rows=1 width=118) (actual time=0.049..0.051 rows=1 loops=1)
+   Index Cond: (client_message_id = (InitPlan 1).col1)
+   Buffers: shared hit=1 read=3, local hit=1
+   InitPlan 1
+     ->  Seq Scan on p3_sample_key  (cost=0.00..28.50 rows=1850 width=16) (actual time=0.009..0.010 rows=1 loops=1)
+           Buffers: local hit=1
+ Planning:
+   Buffers: shared hit=18 read=1
+ Planning Time: 0.431 ms
+ Execution Time: 0.085 ms
+(10 rows)
+
+Time: 1.167 ms
+RESET
+Time: 0.178 ms
+=========================================================================
+2. B-TREE HEIGHT & FAN-OUT INSPECTION WITH pageinspect
+=========================================================================
+           idx_name            | tree_height | root_blkno | fastroot | index_size 
+-------------------------------+-------------+------------+----------+------------
+ idx_messages_channel_timeline |           3 |        248 |      248 | 14 MB
+ idx_p3_messages_sender_sent   |           3 |        165 |      165 | 7232 kB
+ idx_p3_btree_client_msg_id    |           3 |        209 |      209 | 5568 kB
+(3 rows)
+
+Time: 4.752 ms
+--- Root & Sample Internal/Leaf Page Stats (Fan-out Calculation) ---
+                page_desc                | blkno | type | live_items | dead_items | avg_item_size | free_size 
+-----------------------------------------+-------+------+------------+------------+---------------+-----------
+ idx_messages_channel_timeline (root)    |   248 | r    |         12 |          0 |            22 |      7828
+ idx_messages_channel_timeline (leaf #1) |     1 | l    |         82 |          0 |            47 |      3900
+ idx_p3_btree_client_msg_id (root)       |   209 | r    |          4 |          0 |            20 |      8052
+ idx_p3_btree_client_msg_id (leaf #1)    |     1 | l    |        262 |          0 |            24 |       812
+(4 rows)
+
+Time: 2.076 ms
+=========================================================================
+3. REJECTED INDEX BENCHMARK (MEASURED INSERT OVERHEAD)
+=========================================================================
+CREATE TABLE
+Time: 4.255 ms
+INSERT 0 5000
+Time: 6.379 ms
+--- Baseline 5,000 inserts WITHOUT rejected index ---
+psql:/workspace/db/phase3/02_indexing_and_pageinspect.sql:133: NOTICE:  Baseline 5,000 inserts WITHOUT rejected index: 1026.28 ms
+DO
+Time: 1032.639 ms (00:01.033)
+CREATE INDEX
+Time: 914.153 ms
+ rejected_index_size 
+---------------------
+ 27 MB
+(1 row)
+
+Time: 1.736 ms
+--- 5,000 inserts WITH rejected wide index ---
+psql:/workspace/db/phase3/02_indexing_and_pageinspect.sql:154: NOTICE:  5,000 inserts WITH rejected wide index: 1049.00 ms
+DO
+Time: 1051.141 ms (00:01.051)
+CREATE INDEX
+Time: 134.531 ms
+CREATE INDEX
+Time: 39.026 ms
+ALTER TABLE
+Time: 2.636 ms
+DELETE 10000
+Time: 877.261 ms
+ALTER TABLE
+Time: 3.929 ms
+DROP INDEX
+Time: 5.252 ms
+Rejected index dropped after measuring write amplification cost.

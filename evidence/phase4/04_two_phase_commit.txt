@@ -1,0 +1,65 @@
+=========================================================================
+PART A: SUCCESSFUL TWO-PHASE COMMIT ACROSS LAHORE & ISLAMABAD WORKERS
+=========================================================================
+CREATE TABLE
+DELETE 0
+CREATE TABLE
+DELETE 0
+--- Phase 1 (PREPARE TRANSACTION) on both sites ---
+BEGIN
+INSERT 0 1
+PREPARE TRANSACTION
+BEGIN
+INSERT 0 1
+PREPARE TRANSACTION
+--- Inspecting pg_prepared_xacts before Phase 2 commit ---
+     gid      |           prepared           |      owner      | database  
+--------------+------------------------------+-----------------+-----------
+ bulbs_2pc_ok | 2026-12-15 13:57:07.76094+00 | bulbschat_admin | bulbschat
+(1 row)
+
+     gid      |           prepared            |      owner      | database  
+--------------+-------------------------------+-----------------+-----------
+ bulbs_2pc_ok | 2026-12-15 13:57:07.943259+00 | bulbschat_admin | bulbschat
+(1 row)
+
+--- Phase 2 (COMMIT PREPARED) on both sites ---
+COMMIT PREPARED
+COMMIT PREPARED
+--- Verifying committed rows on both sites ---
+  tx_key  | site_name |              note              |          created_at           
+----------+-----------+--------------------------------+-------------------------------
+ xfer-001 | LHE       | Channel migrated out of Lahore | 2026-12-15 13:57:07.759168+00
+(1 row)
+
+  tx_key  | site_name |              note               |          created_at           
+----------+-----------+---------------------------------+-------------------------------
+ xfer-001 | ISB       | Channel migrated into Islamabad | 2026-12-15 13:57:07.941598+00
+(1 row)
+
+
+=========================================================================
+PART B: 2PC FAILURE DURING COMMIT PHASE (PARTICIPANT CRASH & RECOVERY)
+=========================================================================
+BEGIN
+INSERT 0 1
+PREPARE TRANSACTION
+BEGIN
+INSERT 0 1
+PREPARE TRANSACTION
+--- Coordinator commits Lahore, then Islamabad CRASHES (docker restart) before receiving COMMIT PREPARED ---
+COMMIT PREPARED
+--- After Islamabad restarts, prepared tx 'bulbs_2pc_crash' SURVIVES in WAL (pg_prepared_xacts): ---
+       gid       |           prepared            
+-----------------+-------------------------------
+ bulbs_2pc_crash | 2026-12-15 13:57:09.616268+00
+(1 row)
+
+--- Recovery Coordinator replays COMMIT PREPARED on Islamabad to restore global atomicity ---
+COMMIT PREPARED
+  tx_key  | site_name |                note                 |          created_at           
+----------+-----------+-------------------------------------+-------------------------------
+ xfer-001 | ISB       | Channel migrated into Islamabad     | 2026-12-15 13:57:07.941598+00
+ xfer-002 | ISB       | 2PC crash test - Islamabad prepared | 2026-12-15 13:57:09.614508+00
+(2 rows)
+

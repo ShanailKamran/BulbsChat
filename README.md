@@ -1,0 +1,88 @@
+# BulbsChat
+
+**Team:** Taha Aleem (`03-134232-103`), Shanail Kamran (`03-134232-079`)  
+**Stack:** .NET 10 · ASP.NET Core Razor Pages · SignalR · EF Core 10 · PostgreSQL 17 + Citus 13 · MongoDB 8 · Debian · Caddy · Docker · GitHub Actions
+
+BulbsChat is a real-time multi-server team chat application built for Advanced Database Systems (Assignment 4), covering relational BCNF modeling, real-time messaging with idempotency, 600k+ row query/index optimization, ACID/isolation/deadlock/recovery, 3-site Citus distributed sharding/replication/failover, and MongoDB polyglot persistence.
+
+---
+
+## Repository Structure
+
+```text
+├── src/
+│   ├── BulbsChat.Web/          # ASP.NET Core Razor Pages + Identity + SignalR + REST API (.NET 10)
+│   └── BulbsChat.Data/         # EF Core 10 DbContext & 8 core BCNF entities
+├── generator/
+│   └── BulbsChat.Generator/    # Deterministic 630k+ row Zipf data generator (Phase 3)
+├── db/
+│   ├── 01_schema.sql .. 07_identity_tables.sql  # Phase 1 & 2 PostgreSQL 17 schema, views, SPs, triggers
+│   ├── tests/01_run_all_tests.sql               # Phase 1 automated success & failure SQL test suite
+│   └── phase3/                                  # Phase 3 tuning, pageinspect, and ACID SQL scripts
+├── cluster/
+│   ├── docker-compose.cluster.yml               # Phase 4 one-command 7-node Citus + Replicas + MongoDB stack
+│   ├── init-replica.sh                          # Streaming hot-standby bootstrapper
+│   ├── sql/                                     # Citus fragments & distributed join strategy benchmarks
+│   └── mongo/01_mongodb_demo.js                 # MongoDB CRUD, 3 queries, embed vs reference benchmark
+├── tests/BulbsChat.Tests/      # xUnit unit + live PostgreSQL integration tests
+├── docs/                       # Parts 1–6 design docs, diagrams, optimizer, transactions & cost reports
+├── evidence/                   # Raw verified outputs for Phases 3 & 4
+├── scripts/                    # Reproducible bash/PowerShell runners for Phases 1–4
+├── docker-compose.yml          # Phase 1–3 single-node PostgreSQL 17 stack
+├── BulbsChat.sln               # .NET 10 solution
+└── plan.md                     # 6-phase project plan
+```
+
+---
+
+## Reproducing Phases 1–4 in Under 30 Minutes
+
+> **Prerequisites:** Docker Engine + `docker compose`, `.NET 10 SDK` (on Windows, run from WSL Ubuntu where Docker and `~/.dotnet` are installed).
+
+### Phase 1 – Foundation & Relational Schema (~1 min)
+```bash
+cp -n .env.example .env
+docker compose up -d
+bash scripts/run-phase1-db-tests.sh
+```
+
+### Phase 2 – Core Chat App Build, Tests & Live Run (~2 min)
+```bash
+bash scripts/verify-phase2.sh
+# To run interactively in two browsers (desktop + mobile viewport):
+dotnet run --project src/BulbsChat.Web/BulbsChat.Web.csproj --urls "http://0.0.0.0:5080"
+```
+Demo accounts (password: `BulbsChat#2026`): `taha.aleem`, `shanail.kamran`, `ayesha.khan`, `bilal.ahmed`, or register a new user at `/Account/Register`.
+
+### Phase 3 – 630k+ Zipf Dataset, Query Tuning, Indexing, Isolation, Deadlock & Backup (~3 min)
+```bash
+bash scripts/run-phase3-all.sh
+```
+Outputs saved to `evidence/phase3/` (`01_generator_summary.txt` through `06_backup_restore.txt`).
+
+### Phase 4 – 3-Site Citus Cluster (Karachi/Lahore/Islamabad + Replicas) & MongoDB (~5 min)
+```bash
+# Start all 7 containers with one command:
+docker compose -f cluster/docker-compose.cluster.yml up -d
+
+# Or run the complete end-to-end Phase 4 suite & capture evidence:
+bash scripts/run-phase4-all.sh
+```
+Outputs saved to `evidence/phase4/` (`01_citus_fragments.txt` through `06_mongodb_demo.txt`).
+
+---
+
+## Connecting to Taha's Private GitHub Repo (Contributor Onboarding)
+
+Because the private GitHub repository and Debian deployment server belong to **Taha Aleem**, **Shanail Kamran** pushes work from this machine as a collaborator:
+
+```bash
+git config user.name "Shanail Kamran"
+git config user.email "<your-github-email>"
+git checkout -b phases-1-to-4/complete
+git add .
+git commit -m "Phases 1-4: foundation, SignalR chat app, tuning/transactions, Citus+MongoDB cluster"
+git remote add origin https://github.com/<taha-username>/<repo-name>.git
+git push -u origin phases-1-to-4/complete
+```
+Then open a Pull Request into `main` on Taha's repository for Phase 5 deployment on Taha's Debian server.

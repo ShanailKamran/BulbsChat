@@ -1,0 +1,528 @@
+Timing is on.
+Pager usage is off.
+DROP MATERIALIZED VIEW
+Time: 0.726 ms
+DROP TABLE
+Time: 0.350 ms
+DROP INDEX
+Time: 0.300 ms
+DROP INDEX
+Time: 0.357 ms
+DROP INDEX
+Time: 0.409 ms
+DROP INDEX
+Time: 0.387 ms
+DROP INDEX
+Time: 0.525 ms
+SELECT 1
+Time: 78.144 ms
+=========================================================================
+SECTION A: STALE VS UPDATED STATISTICS DEMO
+=========================================================================
+ pg_stat_reset_single_table_counters 
+-------------------------------------
+ 
+(1 row)
+
+Time: 1.055 ms
+--- Plan BEFORE ANALYZE (potentially stale stats) ---
+                                                               QUERY PLAN                                                               
+----------------------------------------------------------------------------------------------------------------------------------------
+ Finalize Aggregate  (cost=11534.59..11534.60 rows=1 width=8) (actual time=25.491..28.378 rows=1 loops=1)
+   Buffers: shared hit=3506 read=5518
+   ->  Gather  (cost=11534.38..11534.59 rows=2 width=8) (actual time=25.278..28.369 rows=3 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=3506 read=5518
+         ->  Partial Aggregate  (cost=10534.38..10534.39 rows=1 width=8) (actual time=20.889..20.891 rows=1 loops=3)
+               Buffers: shared hit=3506 read=5518
+               ->  Parallel Seq Scan on messages  (cost=0.00..10524.00 rows=4151 width=0) (actual time=0.038..20.572 rows=3346 loops=3)
+                     Filter: (((region_code)::text = 'KHI'::text) AND (client_sent_at >= (now() - '7 days'::interval)))
+                     Rows Removed by Filter: 56654
+                     Buffers: shared hit=3506 read=5518
+ Planning:
+   Buffers: shared hit=16
+ Planning Time: 0.292 ms
+ Execution Time: 28.428 ms
+(16 rows)
+
+Time: 32.430 ms
+ANALYZE
+Time: 88.868 ms
+ANALYZE
+Time: 8.779 ms
+ANALYZE
+Time: 14.702 ms
+ANALYZE
+Time: 70.562 ms
+ANALYZE
+Time: 276.176 ms
+ANALYZE
+Time: 86.704 ms
+ANALYZE
+Time: 137.913 ms
+ANALYZE
+Time: 319.307 ms
+--- Plan AFTER ANALYZE (fresh planner statistics) ---
+                                                               QUERY PLAN                                                               
+----------------------------------------------------------------------------------------------------------------------------------------
+ Finalize Aggregate  (cost=11534.83..11534.84 rows=1 width=8) (actual time=20.728..23.407 rows=1 loops=1)
+   Buffers: shared hit=3858 read=5166
+   ->  Gather  (cost=11534.62..11534.83 rows=2 width=8) (actual time=20.486..23.388 rows=3 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=3858 read=5166
+         ->  Partial Aggregate  (cost=10534.62..10534.63 rows=1 width=8) (actual time=17.148..17.149 rows=1 loops=3)
+               Buffers: shared hit=3858 read=5166
+               ->  Parallel Seq Scan on messages  (cost=0.00..10524.00 rows=4247 width=0) (actual time=0.079..16.876 rows=3346 loops=3)
+                     Filter: (((region_code)::text = 'KHI'::text) AND (client_sent_at >= (now() - '7 days'::interval)))
+                     Rows Removed by Filter: 56654
+                     Buffers: shared hit=3858 read=5166
+ Planning:
+   Buffers: shared hit=10
+ Planning Time: 0.331 ms
+ Execution Time: 23.470 ms
+(16 rows)
+
+Time: 24.205 ms
+=========================================================================
+SECTION B: BASELINE (BEFORE TUNING) – 5 QUERY CLASSES
+=========================================================================
+--- Q1 (JOIN) BEFORE ---
+                                                                           QUERY PLAN                                                                            
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=7498.29..7498.38 rows=36 width=136) (actual time=2.766..2.774 rows=50 loops=1)
+   Buffers: shared hit=3107 read=145, local hit=1
+   InitPlan 1
+     ->  Seq Scan on p3_params  (cost=0.00..20.70 rows=1070 width=16) (actual time=0.008..0.008 rows=1 loops=1)
+           Buffers: local hit=1
+   ->  Sort  (cost=7477.59..7477.68 rows=36 width=136) (actual time=2.764..2.769 rows=50 loops=1)
+         Sort Key: m.client_sent_at DESC
+         Sort Method: top-N heapsort  Memory: 46kB
+         Buffers: shared hit=3107 read=145, local hit=1
+         ->  Nested Loop  (cost=0.71..7476.66 rows=36 width=136) (actual time=0.045..2.661 rows=229 loops=1)
+               Buffers: shared hit=3107 read=145, local hit=1
+               ->  Index Scan using users_pkey on users u  (cost=0.29..8.30 rows=1 width=32) (actual time=0.022..0.023 rows=1 loops=1)
+                     Index Cond: (id = (InitPlan 1).col1)
+                     Buffers: shared hit=3, local hit=1
+               ->  Nested Loop  (cost=0.42..7468.00 rows=36 width=136) (actual time=0.022..2.612 rows=229 loops=1)
+                     Buffers: shared hit=3104 read=145
+                     ->  Seq Scan on channels c  (cost=0.00..30.00 rows=1000 width=26) (actual time=0.004..0.096 rows=1000 loops=1)
+                           Buffers: shared hit=10 read=10
+                     ->  Index Scan using uq_messages_idempotency on messages m  (cost=0.42..7.43 rows=1 width=142) (actual time=0.002..0.002 rows=0 loops=1000)
+                           Index Cond: ((channel_id = c.id) AND (sender_id = (InitPlan 1).col1))
+                           Filter: (NOT is_deleted)
+                           Buffers: shared hit=3094 read=135
+ Planning:
+   Buffers: shared hit=97 read=9
+ Planning Time: 1.153 ms
+ Execution Time: 2.850 ms
+(26 rows)
+
+Time: 4.952 ms
+--- Q2 (AGGREGATION) BEFORE ---
+                                                                                QUERY PLAN                                                                                 
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=15245.97..15252.18 rows=25 width=41) (actual time=69.278..72.749 rows=25 loops=1)
+   Buffers: shared hit=6414 read=4950, temp read=248 written=367
+   ->  Incremental Sort  (cost=15245.97..45087.83 rows=120158 width=41) (actual time=69.277..72.746 rows=25 loops=1)
+         Sort Key: (date_trunc('day'::text, m.client_sent_at)) DESC, (count(m.id)) DESC
+         Presorted Key: (date_trunc('day'::text, m.client_sent_at))
+         Full-sort Groups: 1  Sort Method: top-N heapsort  Average Memory: 27kB  Peak Memory: 27kB
+         Pre-sorted Groups: 1  Sort Method: top-N heapsort  Average Memory: 26kB  Peak Memory: 26kB
+         Buffers: shared hit=6414 read=4950, temp read=248 written=367
+         ->  GroupAggregate  (cost=15245.43..41825.22 rows=120158 width=41) (actual time=59.249..72.659 rows=146 loops=1)
+               Group Key: (date_trunc('day'::text, m.client_sent_at)), s.name
+               Buffers: shared hit=6414 read=4950, temp read=248 written=367
+               ->  Incremental Sort  (cost=15245.43..39121.67 rows=120158 width=57) (actual time=59.153..72.212 rows=2755 loops=1)
+                     Sort Key: (date_trunc('day'::text, m.client_sent_at)) DESC, s.name, m.sender_id
+                     Presorted Key: (date_trunc('day'::text, m.client_sent_at))
+                     Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 30kB  Peak Memory: 30kB
+                     Pre-sorted Groups: 2  Sort Method: quicksort  Average Memory: 304kB  Peak Memory: 409kB
+                     Buffers: shared hit=6414 read=4950, temp read=248 written=367
+                     ->  Nested Loop  (cost=15245.00..35859.07 rows=120158 width=57) (actual time=53.934..65.481 rows=5929 loops=1)
+                           Buffers: shared hit=6414 read=4950, temp read=248 written=367
+                           ->  Nested Loop  (cost=15244.85..32525.41 rows=120158 width=56) (actual time=53.885..62.218 rows=5929 loops=1)
+                                 Buffers: shared hit=6020 read=4950, temp read=248 written=367
+                                 ->  Gather Merge  (cost=15244.56..29238.94 rows=120158 width=56) (actual time=53.828..58.865 rows=5929 loops=1)
+                                       Workers Planned: 2
+                                       Workers Launched: 2
+                                       Buffers: shared hit=4152 read=4946, temp read=248 written=367
+                                       ->  Sort  (cost=14244.54..14369.70 rows=50066 width=56) (actual time=50.567..51.008 rows=2410 loops=3)
+                                             Sort Key: (date_trunc('day'::text, m.client_sent_at)) DESC
+                                             Sort Method: external merge  Disk: 2936kB
+                                             Buffers: shared hit=4152 read=4946, temp read=248 written=367
+                                             Worker 0:  Sort Method: quicksort  Memory: 4020kB
+                                             Worker 1:  Sort Method: quicksort  Memory: 4083kB
+                                             ->  Parallel Seq Scan on messages m  (cost=0.00..10336.50 rows=50066 width=56) (actual time=0.012..36.186 rows=39958 loops=3)
+                                                   Filter: ((NOT is_deleted) AND (client_sent_at >= (now() - '30 days'::interval)))
+                                                   Rows Removed by Filter: 20042
+                                                   Buffers: shared hit=4078 read=4946
+                                 ->  Memoize  (cost=0.29..0.30 rows=1 width=32) (actual time=0.000..0.000 rows=1 loops=5929)
+                                       Cache Key: m.channel_id
+                                       Cache Mode: logical
+                                       Hits: 5305  Misses: 624  Evictions: 0  Overflows: 0  Memory Usage: 88kB
+                                       Buffers: shared hit=1868 read=4
+                                       ->  Index Scan using channels_pkey on channels c  (cost=0.28..0.29 rows=1 width=32) (actual time=0.001..0.001 rows=1 loops=624)
+                                             Index Cond: (id = m.channel_id)
+                                             Buffers: shared hit=1868 read=4
+                           ->  Memoize  (cost=0.15..0.20 rows=1 width=33) (actual time=0.000..0.000 rows=1 loops=5929)
+                                 Cache Key: c.server_id
+                                 Cache Mode: logical
+                                 Hits: 5732  Misses: 197  Evictions: 0  Overflows: 0  Memory Usage: 28kB
+                                 Buffers: shared hit=394
+                                 ->  Index Scan using servers_pkey on servers s  (cost=0.14..0.19 rows=1 width=33) (actual time=0.001..0.001 rows=1 loops=197)
+                                       Index Cond: (id = c.server_id)
+                                       Buffers: shared hit=394
+ Planning:
+   Buffers: shared hit=36 read=4
+ Planning Time: 0.639 ms
+ Execution Time: 73.710 ms
+(55 rows)
+
+Time: 75.865 ms
+--- Q3 (CORRELATED SUBQUERY) BEFORE ---
+                                                                            QUERY PLAN                                                                             
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Nested Loop  (cost=21.13..53426.64 rows=75 width=34) (actual time=15.590..169.154 rows=60 loops=1)
+   Buffers: shared hit=99330 read=6675 written=4146, local hit=2
+   InitPlan 4
+     ->  Seq Scan on p3_params p3_params_1  (cost=0.00..20.70 rows=1070 width=16) (actual time=0.003..0.005 rows=1 loops=1)
+           Buffers: local hit=1
+   ->  Seq Scan on channels c  (cost=0.00..30.00 rows=1000 width=42) (actual time=0.007..0.108 rows=1000 loops=1)
+         Buffers: shared hit=20
+   ->  Memoize  (cost=0.43..3.34 rows=1 width=16) (actual time=0.002..0.002 rows=0 loops=1000)
+         Cache Key: c.server_id
+         Cache Mode: logical
+         Hits: 800  Misses: 200  Evictions: 0  Overflows: 0  Memory Usage: 17kB
+         Buffers: shared hit=395 read=206 written=145, local hit=1
+         ->  Index Only Scan using uq_memberships_server_user on memberships mb  (cost=0.42..3.33 rows=1 width=16) (actual time=0.006..0.006 rows=0 loops=200)
+               Index Cond: ((server_id = c.server_id) AND (user_id = (InitPlan 4).col1))
+               Heap Fetches: 0
+               Buffers: shared hit=395 read=206 written=145
+   SubPlan 3
+     ->  Aggregate  (cost=702.45..702.46 rows=1 width=8) (actual time=2.786..2.786 rows=1 loops=60)
+           Buffers: shared hit=98915 read=6469 written=4001, local hit=1
+           InitPlan 2
+             ->  Index Scan using uq_read_receipts_channel_user on read_receipts rr  (cost=21.12..29.14 rows=1 width=8) (actual time=0.014..0.014 rows=0 loops=60)
+                   Index Cond: ((channel_id = c.id) AND (user_id = (InitPlan 1).col1))
+                   Buffers: shared hit=115 read=85 written=62
+                   InitPlan 1
+                     ->  Seq Scan on p3_params  (cost=0.00..20.70 rows=1070 width=16) (actual time=0.011..0.011 rows=1 loops=1)
+                           Buffers: local hit=1
+           ->  Bitmap Heap Scan on messages m  (cost=9.83..673.15 rows=62 width=0) (actual time=0.738..2.636 rows=2262 loops=60)
+                 Recheck Cond: ((channel_id = c.id) AND (NOT is_deleted))
+                 Filter: (created_at > COALESCE((InitPlan 2).col1, '-infinity'::timestamp with time zone))
+                 Rows Removed by Filter: 100
+                 Heap Blocks: exact=103725
+                 Buffers: shared hit=98915 read=6469 written=4001, local hit=1
+                 ->  Bitmap Index Scan on idx_messages_channel_timeline  (cost=0.00..9.81 rows=186 width=0) (actual time=0.485..0.485 rows=2362 loops=60)
+                       Index Cond: (channel_id = c.id)
+                       Buffers: shared hit=111 read=1348 written=1020
+ Planning:
+   Buffers: shared hit=38 read=9
+ Planning Time: 0.871 ms
+ Execution Time: 169.311 ms
+(39 rows)
+
+Time: 171.042 ms
+--- Q4 (TOP-N HOT CHANNELS WITH ATTACHMENTS) BEFORE ---
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=46453.00..46453.03 rows=10 width=83) (actual time=276.552..276.561 rows=10 loops=1)
+   Buffers: shared hit=1297 read=2292 written=1191, temp read=1610 written=1614
+   ->  Sort  (cost=46453.00..46903.00 rows=180000 width=83) (actual time=276.550..276.557 rows=10 loops=1)
+         Sort Key: (count(m.id)) DESC
+         Sort Method: top-N heapsort  Memory: 27kB
+         Buffers: shared hit=1297 read=2292 written=1191, temp read=1610 written=1614
+         ->  GroupAggregate  (cost=38063.27..42563.27 rows=180000 width=83) (actual time=227.185..276.225 rows=1000 loops=1)
+               Group Key: c.id, s.name
+               Buffers: shared hit=1297 read=2292 written=1191, temp read=1610 written=1614
+               ->  Sort  (cost=38063.27..38513.27 rows=180000 width=67) (actual time=224.829..248.807 rows=180000 loops=1)
+                     Sort Key: c.id, s.name
+                     Sort Method: external merge  Disk: 12880kB
+                     Buffers: shared hit=1297 read=2292 written=1191, temp read=1610 written=1614
+                     ->  Hash Left Join  (cost=3322.42..14966.39 rows=180000 width=67) (actual time=24.718..156.141 rows=180000 loops=1)
+                           Hash Cond: (m.id = a.message_id)
+                           Buffers: shared hit=1297 read=2292 written=1191
+                           ->  Hash Join  (cost=52.42..10421.39 rows=180000 width=59) (actual time=0.373..80.421 rows=180000 loops=1)
+                                 Hash Cond: (c.server_id = s.id)
+                                 Buffers: shared hit=1294 read=375 written=4
+                                 ->  Hash Join  (cost=42.92..9929.38 rows=180000 width=58) (actual time=0.300..53.299 rows=180000 loops=1)
+                                       Hash Cond: (m.channel_id = c.id)
+                                       Buffers: shared hit=1289 read=375 written=4
+                                       ->  Index Only Scan using idx_messages_channel_timeline on messages m  (cost=0.42..9412.38 rows=180000 width=32) (actual time=0.017..22.971 rows=180000 loops=1)
+                                             Heap Fetches: 0
+                                             Buffers: shared hit=1269 read=375 written=4
+                                       ->  Hash  (cost=30.00..30.00 rows=1000 width=42) (actual time=0.274..0.275 rows=1000 loops=1)
+                                             Buckets: 1024  Batches: 1  Memory Usage: 81kB
+                                             Buffers: shared hit=20
+                                             ->  Seq Scan on channels c  (cost=0.00..30.00 rows=1000 width=42) (actual time=0.003..0.089 rows=1000 loops=1)
+                                                   Buffers: shared hit=20
+                                 ->  Hash  (cost=7.00..7.00 rows=200 width=33) (actual time=0.062..0.063 rows=200 loops=1)
+                                       Buckets: 1024  Batches: 1  Memory Usage: 21kB
+                                       Buffers: shared hit=5
+                                       ->  Seq Scan on servers s  (cost=0.00..7.00 rows=200 width=33) (actual time=0.008..0.026 rows=200 loops=1)
+                                             Buffers: shared hit=5
+                           ->  Hash  (cost=2520.00..2520.00 rows=60000 width=24) (actual time=24.139..24.139 rows=60000 loops=1)
+                                 Buckets: 65536  Batches: 1  Memory Usage: 3794kB
+                                 Buffers: shared hit=3 read=1917 written=1187
+                                 ->  Seq Scan on attachments a  (cost=0.00..2520.00 rows=60000 width=24) (actual time=0.014..13.173 rows=60000 loops=1)
+                                       Buffers: shared hit=3 read=1917 written=1187
+ Planning:
+   Buffers: shared hit=60 read=13 written=11
+ Planning Time: 1.465 ms
+ Execution Time: 279.004 ms
+(44 rows)
+
+Time: 281.479 ms
+--- Q5 (TIME-RANGE SCAN) BEFORE ---
+                                                                           QUERY PLAN                                                                           
+----------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Finalize GroupAggregate  (cost=12015.95..12016.74 rows=3 width=28) (actual time=37.802..42.335 rows=3 loops=1)
+   Group Key: region_code
+   Buffers: shared hit=9016 read=24
+   ->  Gather Merge  (cost=12015.95..12016.65 rows=6 width=28) (actual time=37.793..42.323 rows=9 loops=1)
+         Workers Planned: 2
+         Workers Launched: 2
+         Buffers: shared hit=9016 read=24
+         ->  Sort  (cost=11015.92..11015.93 rows=3 width=28) (actual time=33.424..33.425 rows=3 loops=3)
+               Sort Key: region_code
+               Sort Method: quicksort  Memory: 25kB
+               Buffers: shared hit=9016 read=24
+               Worker 0:  Sort Method: quicksort  Memory: 25kB
+               Worker 1:  Sort Method: quicksort  Memory: 25kB
+               ->  Partial HashAggregate  (cost=11015.87..11015.90 rows=3 width=28) (actual time=33.374..33.376 rows=3 loops=3)
+                     Group Key: region_code
+                     Batches: 1  Memory Usage: 24kB
+                     Buffers: shared hit=9000 read=24
+                     Worker 0:  Batches: 1  Memory Usage: 24kB
+                     Worker 1:  Batches: 1  Memory Usage: 24kB
+                     ->  Parallel Seq Scan on messages  (cost=0.00..10899.00 rows=11687 width=12) (actual time=0.017..30.714 rows=9321 loops=3)
+                           Filter: ((NOT is_deleted) AND (client_sent_at >= (now() - '14 days'::interval)) AND (client_sent_at < (now() - '7 days'::interval)))
+                           Rows Removed by Filter: 50679
+                           Buffers: shared hit=9000 read=24
+ Planning:
+   Buffers: shared hit=6
+ Planning Time: 0.311 ms
+ Execution Time: 42.430 ms
+(27 rows)
+
+Time: 44.863 ms
+=========================================================================
+SECTION C: APPLYING TUNING (INDEXES + REWRITE + MATVIEW + PARTITIONING)
+=========================================================================
+CREATE INDEX
+Time: 167.234 ms
+CREATE INDEX
+Time: 166.100 ms
+CREATE INDEX
+Time: 203.455 ms
+CREATE INDEX
+Time: 42.287 ms
+SELECT 23394
+Time: 662.924 ms
+CREATE INDEX
+Time: 18.396 ms
+CREATE INDEX
+Time: 32.131 ms
+CREATE TABLE
+Time: 5.605 ms
+DO
+Time: 12.470 ms
+INSERT 0 180000
+Time: 693.421 ms
+CREATE INDEX
+Time: 146.263 ms
+ANALYZE
+Time: 295.207 ms
+ANALYZE
+Time: 82.771 ms
+ANALYZE
+Time: 133.443 ms
+ANALYZE
+Time: 51.605 ms
+ANALYZE
+Time: 344.876 ms
+=========================================================================
+SECTION D: AFTER TUNING – 5 QUERY CLASSES
+=========================================================================
+--- Q1 (JOIN) AFTER (Index + Rewritten Top-N Subquery Pushdown) ---
+                                                                                   QUERY PLAN                                                                                    
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort  (cost=465.29..465.38 rows=36 width=136) (actual time=1.258..1.266 rows=50 loops=1)
+   Sort Key: tm.client_sent_at DESC
+   Sort Method: quicksort  Memory: 32kB
+   Buffers: shared hit=393 read=6, local hit=1
+   ->  Nested Loop  (cost=165.14..464.36 rows=36 width=136) (actual time=0.822..1.224 rows=50 loops=1)
+         Buffers: shared hit=393 read=6, local hit=1
+         ->  Hash Join  (cost=164.86..201.47 rows=36 width=136) (actual time=0.788..1.070 rows=50 loops=1)
+               Hash Cond: (c.id = tm.channel_id)
+               Buffers: shared hit=245 read=4, local hit=1
+               ->  Seq Scan on channels c  (cost=0.00..30.00 rows=1000 width=26) (actual time=0.008..0.106 rows=1000 loops=1)
+                     Buffers: shared hit=20
+               ->  Hash  (cost=164.41..164.41 rows=36 width=142) (actual time=0.768..0.770 rows=50 loops=1)
+                     Buckets: 1024  Batches: 1  Memory Usage: 17kB
+                     Buffers: shared hit=225 read=4, local hit=1
+                     ->  Subquery Scan on tm  (cost=163.96..164.41 rows=36 width=142) (actual time=0.706..0.730 rows=50 loops=1)
+                           Buffers: shared hit=225 read=4, local hit=1
+                           ->  Limit  (cost=163.96..164.05 rows=36 width=142) (actual time=0.705..0.716 rows=50 loops=1)
+                                 Buffers: shared hit=225 read=4, local hit=1
+                                 InitPlan 1
+                                   ->  Seq Scan on p3_params  (cost=0.00..20.70 rows=1070 width=16) (actual time=0.007..0.008 rows=1 loops=1)
+                                         Buffers: local hit=1
+                                 ->  Sort  (cost=143.26..143.35 rows=36 width=142) (actual time=0.703..0.708 rows=50 loops=1)
+                                       Sort Key: m.client_sent_at DESC
+                                       Sort Method: top-N heapsort  Memory: 46kB
+                                       Buffers: shared hit=225 read=4, local hit=1
+                                       ->  Bitmap Heap Scan on messages m  (cost=4.70..142.33 rows=36 width=142) (actual time=0.132..0.535 rows=229 loops=1)
+                                             Recheck Cond: ((sender_id = (InitPlan 1).col1) AND (NOT is_deleted))
+                                             Heap Blocks: exact=225
+                                             Buffers: shared hit=225 read=4, local hit=1
+                                             ->  Bitmap Index Scan on idx_p3_messages_sender_sent  (cost=0.00..4.69 rows=36 width=0) (actual time=0.071..0.071 rows=229 loops=1)
+                                                   Index Cond: (sender_id = (InitPlan 1).col1)
+                                                   Buffers: shared read=4, local hit=1
+         ->  Index Scan using users_pkey on users u  (cost=0.29..7.30 rows=1 width=32) (actual time=0.002..0.002 rows=1 loops=50)
+               Index Cond: (id = tm.sender_id)
+               Buffers: shared hit=148 read=2
+ Planning:
+   Buffers: shared hit=39 read=4
+ Planning Time: 0.959 ms
+ Execution Time: 1.460 ms
+(39 rows)
+
+Time: 3.233 ms
+--- Q2 (AGGREGATION) AFTER (Materialized View + Composite Index) ---
+                                                                                      QUERY PLAN                                                                                       
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=118.70..149.55 rows=25 width=89) (actual time=1.512..1.515 rows=25 loops=1)
+   Buffers: shared hit=718 read=2
+   ->  Incremental Sort  (cost=118.70..3004.90 rows=2339 width=89) (actual time=1.511..1.513 rows=25 loops=1)
+         Sort Key: msg_day DESC, (sum(total_messages)) DESC
+         Presorted Key: msg_day
+         Full-sort Groups: 1  Sort Method: top-N heapsort  Average Memory: 27kB  Peak Memory: 27kB
+         Pre-sorted Groups: 1  Sort Method: top-N heapsort  Average Memory: 26kB  Peak Memory: 26kB
+         Buffers: shared hit=718 read=2
+         ->  GroupAggregate  (cost=55.23..2908.73 rows=2339 width=89) (actual time=0.625..1.433 rows=146 loops=1)
+               Group Key: msg_day, server_name
+               Buffers: shared hit=718 read=2
+               ->  Incremental Sort  (cost=55.23..2720.20 rows=15345 width=41) (actual time=0.616..1.317 rows=350 loops=1)
+                     Sort Key: msg_day DESC, server_name
+                     Presorted Key: msg_day
+                     Full-sort Groups: 2  Sort Method: quicksort  Average Memory: 29kB  Peak Memory: 29kB
+                     Pre-sorted Groups: 2  Sort Method: quicksort  Average Memory: 46kB  Peak Memory: 46kB
+                     Buffers: shared hit=718 read=2
+                     ->  Index Scan using idx_mv_stats_day_msgs on mv_server_channel_daily_stats  (cost=0.29..1884.36 rows=15345 width=41) (actual time=0.047..0.613 rows=857 loops=1)
+                           Index Cond: (msg_day >= (now() - '30 days'::interval))
+                           Buffers: shared hit=718 read=2
+ Planning:
+   Buffers: shared hit=26 read=2
+ Planning Time: 0.392 ms
+ Execution Time: 1.606 ms
+(24 rows)
+
+Time: 2.680 ms
+--- Q3 (SUBQUERY -> JOIN REWRITE + COVERING INDEXES) AFTER ---
+                                                                                      QUERY PLAN                                                                                       
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate  (cost=821.06..4353.76 rows=1000 width=34) (actual time=10.159..129.873 rows=60 loops=1)
+   Group Key: c.id
+   Buffers: shared hit=142283 read=1259, local hit=1
+   InitPlan 1
+     ->  Seq Scan on p3_params  (cost=0.00..20.70 rows=1070 width=16) (actual time=0.004..0.005 rows=1 loops=1)
+           Buffers: local hit=1
+   ->  Nested Loop Left Join  (cost=800.36..4300.56 rows=4500 width=42) (actual time=2.406..118.396 rows=135714 loops=1)
+         Join Filter: (m.created_at > COALESCE(rr.last_read_at, '-infinity'::timestamp with time zone))
+         Rows Removed by Join Filter: 6008
+         Buffers: shared hit=142283 read=1259, local hit=1
+         ->  Merge Left Join  (cost=799.94..800.42 rows=75 width=34) (actual time=2.370..2.484 rows=60 loops=1)
+               Merge Cond: (c.id = rr.channel_id)
+               Buffers: shared hit=442 read=202, local hit=1
+               ->  Sort  (cost=723.78..723.97 rows=75 width=42) (actual time=2.271..2.296 rows=60 loops=1)
+                     Sort Key: c.id
+                     Sort Method: quicksort  Memory: 28kB
+                     Buffers: shared hit=422 read=199, local hit=1
+                     ->  Nested Loop  (cost=0.43..721.45 rows=75 width=42) (actual time=0.047..2.244 rows=60 loops=1)
+                           Buffers: shared hit=422 read=199, local hit=1
+                           ->  Seq Scan on channels c  (cost=0.00..30.00 rows=1000 width=42) (actual time=0.006..0.118 rows=1000 loops=1)
+                                 Buffers: shared hit=20
+                           ->  Memoize  (cost=0.43..3.34 rows=1 width=32) (actual time=0.002..0.002 rows=0 loops=1000)
+                                 Cache Key: c.server_id
+                                 Cache Mode: logical
+                                 Hits: 800  Misses: 200  Evictions: 0  Overflows: 0  Memory Usage: 17kB
+                                 Buffers: shared hit=402 read=199, local hit=1
+                                 ->  Index Only Scan using uq_memberships_server_user on memberships mb  (cost=0.42..3.33 rows=1 width=32) (actual time=0.007..0.007 rows=0 loops=200)
+                                       Index Cond: ((server_id = c.server_id) AND (user_id = (InitPlan 1).col1))
+                                       Heap Fetches: 0
+                                       Buffers: shared hit=402 read=199
+               ->  Sort  (cost=76.15..76.20 rows=19 width=40) (actual time=0.095..0.099 rows=20 loops=1)
+                     Sort Key: rr.channel_id
+                     Sort Method: quicksort  Memory: 26kB
+                     Buffers: shared hit=20 read=3
+                     ->  Bitmap Heap Scan on read_receipts rr  (cost=4.57..75.75 rows=19 width=40) (actual time=0.046..0.073 rows=20 loops=1)
+                           Recheck Cond: (user_id = (InitPlan 1).col1)
+                           Heap Blocks: exact=20
+                           Buffers: shared hit=20 read=3
+                           ->  Bitmap Index Scan on idx_p3_read_receipts_user_ch  (cost=0.00..4.56 rows=19 width=0) (actual time=0.036..0.037 rows=20 loops=1)
+                                 Index Cond: (user_id = (InitPlan 1).col1)
+                                 Buffers: shared read=3
+         ->  Index Scan using idx_p3_messages_channel_created_inc on messages m  (cost=0.42..44.32 rows=188 width=40) (actual time=0.009..1.464 rows=2362 loops=60)
+               Index Cond: (channel_id = c.id)
+               Buffers: shared hit=141841 read=1057
+ Planning:
+   Buffers: shared hit=59 read=7
+ Planning Time: 1.230 ms
+ Execution Time: 130.066 ms
+(48 rows)
+
+Time: 132.089 ms
+--- Q4 (TOP-N) AFTER (Materialized View + Pre-Aggregated Attachments) ---
+                                                                     QUERY PLAN                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=995.99..996.02 rows=10 width=107) (actual time=11.759..11.762 rows=10 loops=1)
+   Buffers: shared hit=384
+   ->  Sort  (cost=995.99..1001.84 rows=2339 width=107) (actual time=11.757..11.759 rows=10 loops=1)
+         Sort Key: (sum(total_messages)) DESC
+         Sort Method: top-N heapsort  Memory: 27kB
+         Buffers: shared hit=384
+         ->  HashAggregate  (cost=910.37..945.45 rows=2339 width=107) (actual time=11.024..11.476 rows=1000 loops=1)
+               Group Key: channel_id, channel_name, server_name
+               Batches: 1  Memory Usage: 625kB
+               Buffers: shared hit=384
+               ->  Seq Scan on mv_server_channel_daily_stats  (cost=0.00..617.94 rows=23394 width=56) (actual time=0.012..1.813 rows=23394 loops=1)
+                     Buffers: shared hit=384
+ Planning:
+   Buffers: shared hit=11
+ Planning Time: 0.271 ms
+ Execution Time: 11.988 ms
+(16 rows)
+
+Time: 12.689 ms
+--- Q5 (RANGE SCAN) AFTER (Declarative Partition Pruning + Local Index) ---
+                                                                                  QUERY PLAN                                                                                   
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate  (cost=1947.65..1947.68 rows=3 width=28) (actual time=17.124..17.126 rows=3 loops=1)
+   Group Key: messages_partitioned.region_code
+   Batches: 1  Memory Usage: 24kB
+   Buffers: shared hit=714 read=8
+   ->  Append  (cost=0.30..1668.09 rows=27956 width=12) (actual time=0.009..12.320 rows=27963 loops=1)
+         Buffers: shared hit=714 read=8
+         Subplans Removed: 2
+         ->  Seq Scan on messages_part_14_7 messages_partitioned_1  (cost=0.00..1045.78 rows=26008 width=12) (actual time=0.009..9.646 rows=26006 loops=1)
+               Filter: ((NOT is_deleted) AND (client_sent_at >= (now() - '14 days'::interval)) AND (client_sent_at < (now() - '7 days'::interval)))
+               Rows Removed by Filter: 1985
+               Buffers: shared hit=346
+         ->  Bitmap Heap Scan on messages_part_recent messages_partitioned_2  (cost=48.24..465.89 rows=1946 width=12) (actual time=0.234..0.930 rows=1957 loops=1)
+               Recheck Cond: ((client_sent_at >= (now() - '14 days'::interval)) AND (client_sent_at < (now() - '7 days'::interval)) AND (NOT is_deleted))
+               Heap Blocks: exact=368
+               Buffers: shared hit=368 read=8
+               ->  Bitmap Index Scan on messages_part_recent_client_sent_at_region_code_idx  (cost=0.00..47.76 rows=1946 width=0) (actual time=0.188..0.188 rows=1957 loops=1)
+                     Index Cond: ((client_sent_at >= (now() - '14 days'::interval)) AND (client_sent_at < (now() - '7 days'::interval)))
+                     Buffers: shared read=8
+ Planning:
+   Buffers: shared hit=113 read=4
+ Planning Time: 1.610 ms
+ Execution Time: 17.214 ms
+(22 rows)
+
+Time: 19.693 ms

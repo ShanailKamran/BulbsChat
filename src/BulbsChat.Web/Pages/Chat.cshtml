@@ -1,0 +1,180 @@
+@page
+@model BulbsChat.Web.Pages.ChatModel
+@{
+    ViewData["Title"] = "Chat";
+    ViewData["HideChrome"] = true;
+    ViewData["BodyClass"] = "chat-body";
+}
+
+<div class="chat-shell" id="chatApp">
+    <!-- Sidebar (always visible on desktop, slide-over drawer on mobile) -->
+    <aside class="sidebar" id="sidebar" aria-label="Servers and channels">
+        <div class="sidebar-header">
+            <div class="sidebar-brand">
+                <span class="brand-dot" id="connDot" title="SignalR status"></span>
+                <strong>BulbsChat</strong>
+            </div>
+            <button type="button" class="icon-btn mobile-only" id="closeSidebarBtn" aria-label="Close channels menu">✕</button>
+        </div>
+
+        <div class="sidebar-actions">
+            <button type="button" class="btn btn-sm btn-primary" id="openNewServerBtn">+ Server</button>
+            <button type="button" class="btn btn-sm btn-secondary" id="openNewDmBtn">+ DM</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="openSearchBtn" title="Search messages">Search</button>
+        </div>
+
+        <div class="sidebar-scroll" id="workspaceList">
+            <p class="muted-pad">Loading workspace…</p>
+        </div>
+
+        <div class="sidebar-footer">
+            <div class="user-pill">
+                <span class="user-name" id="currentUserName">…</span>
+                <span class="user-region" id="currentUserRegion">KHI</span>
+            </div>
+            <form method="post" asp-page="/Account/Logout" class="inline-form">
+                <button type="submit" class="btn btn-sm btn-ghost">Sign Out</button>
+            </form>
+        </div>
+    </aside>
+    <div class="sidebar-backdrop" id="sidebarBackdrop" hidden></div>
+
+    <!-- Main Chat Area -->
+    <section class="chat-main" aria-label="Active conversation">
+        <header class="chat-topbar">
+            <div class="topbar-left">
+                <button type="button" class="icon-btn mobile-only" id="openSidebarBtn" aria-label="Open channels menu" aria-expanded="false" aria-controls="sidebar">☰</button>
+                <div>
+                    <h1 class="channel-title" id="activeChannelName">Select a channel</h1>
+                    <p class="channel-topic" id="activeChannelTopic"></p>
+                </div>
+            </div>
+            <div class="topbar-right">
+                <span class="conn-badge" id="connStatus">Connecting…</span>
+                <button type="button" class="btn btn-sm btn-ghost" id="testIdempotencyBtn" title="Re-send last message with same idempotency key" hidden>Test Dedup</button>
+            </div>
+        </header>
+
+        <div class="messages-wrap" id="messagesWrap">
+            <div class="load-more-row" id="loadMoreRow" hidden>
+                <button type="button" class="btn btn-sm btn-secondary" id="loadMoreBtn">Load older messages</button>
+            </div>
+            <div class="messages-list" id="messagesList" role="log" aria-live="polite"></div>
+            <div class="typing-indicator" id="typingIndicator" aria-live="polite"></div>
+        </div>
+
+        <form class="composer" id="composerForm" autocomplete="off">
+            <input type="text" id="messageInput" placeholder="Write a message…" maxlength="4000" required disabled aria-label="Message text" />
+            <button type="submit" class="btn btn-primary" id="sendBtn" disabled>Send</button>
+        </form>
+    </section>
+</div>
+
+<!-- Native <dialog> Modals -->
+<dialog id="newServerDialog" class="modal" aria-labelledby="newServerTitle">
+    <h1 id="newServerTitle">Create Server</h1>
+    <form id="newServerForm" class="modal-form">
+        <label class="field">
+            <span>Server Name</span>
+            <input name="name" required minlength="2" maxlength="100" autofocus placeholder="e.g. Islamabad Team" />
+        </label>
+        <label class="field">
+            <span>Slug (lowercase, hyphens)</span>
+            <input name="slug" required pattern="^[a-z0-9]+(-[a-z0-9]+)*$" maxlength="100" placeholder="islamabad-team" />
+        </label>
+        <label class="field">
+            <span>Description</span>
+            <input name="description" maxlength="300" placeholder="Optional description" />
+        </label>
+        <label class="field">
+            <span>Region</span>
+            <select name="regionCode">
+                <option value="KHI">Karachi (KHI)</option>
+                <option value="LHE">Lahore (LHE)</option>
+                <option value="ISB">Islamabad (ISB)</option>
+            </select>
+        </label>
+        <label class="checkbox-row">
+            <input name="isPublic" type="checkbox" checked />
+            <span>Public server (others can join)</span>
+        </label>
+        <div class="modal-actions">
+            <button type="button" class="btn btn-ghost" data-close>Cancel</button>
+            <button type="submit" class="btn btn-primary">Create</button>
+        </div>
+    </form>
+</dialog>
+
+<dialog id="newChannelDialog" class="modal" aria-labelledby="newChannelTitle">
+    <h1 id="newChannelTitle">Create Channel</h1>
+    <form id="newChannelForm" class="modal-form">
+        <input type="hidden" name="serverId" />
+        <label class="field">
+            <span>Channel Name</span>
+            <input name="name" required minlength="1" maxlength="100" autofocus placeholder="e.g. backend-dev" />
+        </label>
+        <label class="field">
+            <span>Topic</span>
+            <input name="topic" maxlength="300" placeholder="What is this channel about?" />
+        </label>
+        <label class="field">
+            <span>Type</span>
+            <select name="channelType">
+                <option value="text">Text</option>
+                <option value="announcement">Announcement</option>
+            </select>
+        </label>
+        <div class="modal-actions">
+            <button type="button" class="btn btn-ghost" data-close>Cancel</button>
+            <button type="submit" class="btn btn-primary">Create</button>
+        </div>
+    </form>
+</dialog>
+
+<dialog id="newDmDialog" class="modal" aria-labelledby="newDmTitle">
+    <h1 id="newDmTitle">Start Direct Message</h1>
+    <form id="newDmForm" class="modal-form">
+        <label class="field">
+            <span>Select User</span>
+            <select name="targetUserId" id="dmUserSelect" required autofocus></select>
+        </label>
+        <div class="modal-actions">
+            <button type="button" class="btn btn-ghost" data-close>Cancel</button>
+            <button type="submit" class="btn btn-primary">Open DM</button>
+        </div>
+    </form>
+</dialog>
+
+<dialog id="searchDialog" class="modal modal-wide" aria-labelledby="searchTitle">
+    <h1 id="searchTitle">Full-Text Search (PostgreSQL FTS)</h1>
+    <form id="searchForm" class="search-bar">
+        <input type="search" id="searchInput" placeholder="Search messages (e.g. PostgreSQL OR BCNF)…" autofocus required />
+        <button type="submit" class="btn btn-primary">Search</button>
+        <button type="button" class="btn btn-ghost" data-close>Close</button>
+    </form>
+    <div id="searchResults" class="search-results">
+        <p class="muted">Enter keywords to search across your servers and DMs.</p>
+    </div>
+</dialog>
+
+<dialog id="editMessageDialog" class="modal" aria-labelledby="editMsgTitle">
+    <h1 id="editMsgTitle">Edit Message</h1>
+    <form id="editMessageForm" class="modal-form">
+        <input type="hidden" name="messageId" />
+        <label class="field">
+            <span>Message Content (audited by PostgreSQL trigger)</span>
+            <textarea name="content" rows="4" required maxlength="4000" autofocus></textarea>
+        </label>
+        <div class="modal-actions">
+            <button type="button" class="btn btn-ghost" data-close>Cancel</button>
+            <button type="submit" class="btn btn-primary">Save Edit</button>
+        </div>
+    </form>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+@section Scripts {
+    <script src="~/lib/signalr/signalr.min.js" asp-append-version="true"></script>
+    <script src="~/js/chat.js" asp-append-version="true"></script>
+}

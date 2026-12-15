@@ -1,0 +1,37 @@
+=== Streaming Replication Status (Primary -> Replica) ===
+
+--- Site: Karachi (citus-coord-khi -> citus-coord-khi-replica) ---
+ application_name | client_addr |   state   | sync_state | replay_lag_bytes |   write_lag    |    flush_lag    |   replay_lag    
+------------------+-------------+-----------+------------+------------------+----------------+-----------------+-----------------
+ walreceiver      | 172.20.0.6  | streaming | async      |             4992 | 00:00:00.00048 | 00:00:00.001166 | 00:00:00.001577
+(1 row)
+
+ is_replica | received_lsn | replayed_lsn | seconds_since_last_replay 
+------------+--------------+--------------+---------------------------
+ t          | 0/3A62000    | 0/3A60508    |                     0.391
+(1 row)
+
+
+--- Site: Lahore (citus-worker-lhe -> citus-worker-lhe-replica) ---
+ application_name | client_addr |   state   | sync_state | replay_lag_bytes |    write_lag    |    flush_lag    |   replay_lag    
+------------------+-------------+-----------+------------+------------------+-----------------+-----------------+-----------------
+ walreceiver      | 172.20.0.8  | streaming | async      |                0 | 00:00:00.000192 | 00:00:00.001279 | 00:00:00.001588
+(1 row)
+
+ is_replica | received_lsn | replayed_lsn | seconds_since_last_replay 
+------------+--------------+--------------+---------------------------
+ t          | 0/31F4000    | 0/31F3BD0    |                     0.796
+(1 row)
+
+
+--- Site: Islamabad (citus-worker-isb -> citus-worker-isb-replica) ---
+ application_name | client_addr |   state   | sync_state | replay_lag_bytes |    write_lag    |    flush_lag    |   replay_lag    
+------------------+-------------+-----------+------------+------------------+-----------------+-----------------+-----------------
+ walreceiver      | 172.20.0.7  | streaming | async      |                0 | 00:00:00.000275 | 00:00:00.001422 | 00:00:00.002482
+(1 row)
+
+ is_replica | received_lsn | replayed_lsn | seconds_since_last_replay 
+------------+--------------+--------------+---------------------------
+ t          | 0/359C000    | 0/359BCA0    |                     1.195
+(1 row)
+

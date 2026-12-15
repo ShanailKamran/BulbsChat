@@ -1,0 +1,157 @@
+﻿=== 1. RESET & SEED COLLECTIONS ===
+
+--- CRUD: CREATE (insertMany) ---
+--- CRUD: READ (findOne) ---
+{
+  _id: ObjectId('6b214788a90e23529d206b1e'),
+  message_id: '50000000-0000-0000-0000-000000000001',
+  channel_id: '40000000-0000-0000-0000-000000000001',
+  region_code: 'KHI',
+  reactions: [
+    {
+      emoji: 'fire',
+      count: 2,
+      users: [
+        'taha.aleem',
+        'shanail.kamran'
+      ]
+    },
+    {
+      emoji: 'rocket',
+      count: 1,
+      users: [
+        'ayesha.khan'
+      ]
+    }
+  ],
+  total_reactions: 3,
+  updated_at: ISODate('2026-12-15T13:58:32.953Z')
+}
+--- CRUD: UPDATE ($addToSet + $inc reaction toggle) ---
+{
+  _id: ObjectId('6b214788a90e23529d206b1e'),
+  message_id: '50000000-0000-0000-0000-000000000001',
+  channel_id: '40000000-0000-0000-0000-000000000001',
+  region_code: 'KHI',
+  reactions: [
+    {
+      emoji: 'fire',
+      count: 3,
+      users: [
+        'taha.aleem',
+        'shanail.kamran',
+        'bilal.ahmed'
+      ]
+    },
+    {
+      emoji: 'rocket',
+      count: 1,
+      users: [
+        'ayesha.khan'
+      ]
+    }
+  ],
+  total_reactions: 4,
+  updated_at: ISODate('2026-12-15T13:58:33.001Z')
+}
+--- CRUD: DELETE (remove a temporary test reaction doc) ---
+Deleted count: 1
+
+=== 2. EMBED VS REFERENCE BENCHMARK (10,000 REACTIONS ACROSS 200 MESSAGES) ===
+Embedded Model  (50-message chat page read): 50 docs in 7 ms
+Referenced Model (50-message aggregation)  : 50 docs in 11 ms
+
+=== 3. THREE MONGODB QUERIES ===
+--- Query 1: Top 5 Most-Reacted Messages by Emoji Breakdown ---
+[
+  {
+    _id: 'thumbs_up',
+    total_clicks: 2004,
+    messages: 201
+  },
+  {
+    _id: 'fire',
+    total_clicks: 2003,
+    messages: 201
+  },
+  {
+    _id: 'rocket',
+    total_clicks: 2001,
+    messages: 201
+  },
+  {
+    _id: 'eyes',
+    total_clicks: 2000,
+    messages: 200
+  },
+  {
+    _id: 'heart',
+    total_clicks: 2000,
+    messages: 200
+  }
+]
+--- Query 2: Regional Video Attachments by Codec & Average Size ---
+[
+  {
+    _id: {
+      region: 'KHI',
+      codec: 'h264'
+    },
+    video_count: 166,
+    avg_size_mb: 2.996847629547119,
+    avg_duration_sec: 71.76506024096386
+  }
+]
+--- Query 3: Largest PDF/Image Artifacts Tagged 'adb' or 'diagram' (>= 5 MB) ---
+[
+  {
+    attachment_id: 'att-00500',
+    region_code: 'ISB',
+    file_type: 'pdf',
+    size_bytes: 6222500,
+    tags: [
+      'report',
+      'adb'
+    ]
+  },
+  {
+    attachment_id: 'att-00499',
+    region_code: 'LHE',
+    file_type: 'image',
+    size_bytes: 6210155,
+    tags: [
+      'diagram',
+      'ui'
+    ]
+  },
+  {
+    attachment_id: 'att-00497',
+    region_code: 'ISB',
+    file_type: 'pdf',
+    size_bytes: 6185465,
+    tags: [
+      'report',
+      'adb'
+    ]
+  },
+  {
+    attachment_id: 'att-00496',
+    region_code: 'LHE',
+    file_type: 'image',
+    size_bytes: 6173120,
+    tags: [
+      'diagram',
+      'ui'
+    ]
+  },
+  {
+    attachment_id: 'att-00494',
+    region_code: 'ISB',
+    file_type: 'pdf',
+    size_bytes: 6148430,
+    tags: [
+      'report',
+      'adb'
+    ]
+  }
+]

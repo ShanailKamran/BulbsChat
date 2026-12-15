@@ -1,0 +1,134 @@
+=========================================================================
+BulbsChat – Phase 3: Isolation Levels & Real Deadlock Live Demonstration
+=========================================================================
+DROP TABLE
+CREATE TABLE
+INSERT 0 2
+
+--- 1. DIRTY READ TEST (READ UNCOMMITTED in PostgreSQL MVCC) ---
+Session B reading under READ UNCOMMITTED while Session A holds uncommitted 999:
+BEGIN
+ id | observed_in_read_uncommitted 
+----+------------------------------
+  1 |                           10
+(1 row)
+
+COMMIT
+Result: PostgreSQL MVCC returns 10 (no dirty read possible; READ UNCOMMITTED behaves as READ COMMITTED).
+
+--- 2. NON-REPEATABLE READ (READ COMMITTED vs REPEATABLE READ) ---
+BEGIN
+   step    | unread_counter 
+-----------+----------------
+ RC_Read_1 |             10
+(1 row)
+
+ pg_sleep 
+----------
+ 
+(1 row)
+
+   step    | unread_counter 
+-----------+----------------
+ RC_Read_2 |             25
+(1 row)
+
+COMMIT
+Now repeating under REPEATABLE READ (snapshot prevents anomaly):
+BEGIN
+   step    | unread_counter 
+-----------+----------------
+ RR_Read_1 |             25
+(1 row)
+
+ pg_sleep 
+----------
+ 
+(1 row)
+
+   step    | unread_counter 
+-----------+----------------
+ RR_Read_2 |             25
+(1 row)
+
+COMMIT
+
+--- 3. PHANTOM READ (READ COMMITTED vs REPEATABLE READ / SERIALIZABLE) ---
+BEGIN
+    step    | count 
+------------+-------
+ RC_Count_1 |     2
+(1 row)
+
+ pg_sleep 
+----------
+ 
+(1 row)
+
+    step    | count 
+------------+-------
+ RC_Count_2 |     3
+(1 row)
+
+COMMIT
+Now repeating under SERIALIZABLE (snapshot prevents phantom):
+BEGIN
+    step     | count 
+-------------+-------
+ SER_Count_1 |     3
+(1 row)
+
+ pg_sleep 
+----------
+ 
+(1 row)
+
+    step     | count 
+-------------+-------
+ SER_Count_2 |     3
+(1 row)
+
+COMMIT
+
+--- 4. LOST UPDATE (READ COMMITTED allows overwrite vs REPEATABLE READ aborts with 40001) ---
+Session A output under REPEATABLE READ (expected serialization failure 40001):
+BEGIN
+ unread_counter 
+----------------
+            100
+(1 row)
+
+ pg_sleep 
+----------
+ 
+(1 row)
+
+ERROR:  could not serialize access due to concurrent update
+ROLLBACK
+
+--- 5. REAL DEADLOCK DEMO (2 Concurrent Sessions -> PostgreSQL SQLSTATE 40P01) ---
+Session A log:
+BEGIN
+UPDATE 1
+ pg_sleep 
+----------
+ 
+(1 row)
+
+UPDATE 1
+COMMIT
+Session B log:
+BEGIN
+UPDATE 1
+ pg_sleep 
+----------
+ 
+(1 row)
+
+ERROR:  deadlock detected
+DETAIL:  Process 185 waits for ShareLock on transaction 971; blocked by process 186.
+Process 186 waits for ShareLock on transaction 970; blocked by process 185.
+HINT:  See server log for query details.
+CONTEXT:  while updating tuple (0,9) in relation "p3_iso_channels"
+ROLLBACK
+=== Isolation & Deadlock Live Demo Complete ===

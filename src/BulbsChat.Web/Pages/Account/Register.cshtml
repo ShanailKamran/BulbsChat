@@ -1,0 +1,57 @@
+@page
+@model BulbsChat.Web.Pages.Account.RegisterModel
+@{
+    ViewData["Title"] = "Register";
+}
+
+<section class="auth-card">
+    <h1>Create your BulbsChat account</h1>
+    <p class="meta">Join real-time regional chat backed by PostgreSQL 17 + Citus.</p>
+
+    <form method="post" class="auth-form">
+        <div asp-validation-summary="ModelOnly" class="validation-error" role="alert"></div>
+
+        <label class="field">
+            <span>Display Name</span>
+            <input asp-for="Input.DisplayName" autocomplete="name" required maxlength="100" placeholder="e.g. Shanail Kamran" />
+            <span asp-validation-for="Input.DisplayName" class="field-error"></span>
+        </label>
+
+        <label class="field">
+            <span>Username</span>
+            <input asp-for="Input.UserName" autocomplete="username" required minlength="3" maxlength="50" placeholder="shanail.kamran" />
+            <span asp-validation-for="Input.UserName" class="field-error"></span>
+        </label>
+
+        <label class="field">
+            <span>Email</span>
+            <input asp-for="Input.Email" type="email" autocomplete="email" required maxlength="255" placeholder="you@bulbschat.local" />
+            <span asp-validation-for="Input.Email" class="field-error"></span>
+        </label>
+
+        <label class="field">
+            <span>Home Region</span>
+            <select asp-for="Input.HomeRegion">
+                <option value="KHI">Karachi (KHI)</option>
+                <option value="LHE">Lahore (LHE)</option>
+                <option value="ISB">Islamabad (ISB)</option>
+            </select>
+        </label>
+
+        <label class="field">
+            <span>Password</span>
+            <input asp-for="Input.Password" type="password" autocomplete="new-password" required minlength="8" />
+            <span asp-validation-for="Input.Password" class="field-error"></span>
+        </label>
+
+        <label class="field">
+            <span>Confirm Password</span>
+            <input asp-for="Input.ConfirmPassword" type="password" autocomplete="new-password" required minlength="8" />
+            <span asp-validation-for="Input.ConfirmPassword" class="field-error"></span>
+        </label>
+
+        <button type="submit" class="btn btn-primary">Create Account</button>
+    </form>
+
+    <p class="auth-footer">Already have an account? <a asp-page="/Account/Login">Sign in</a></p>
+</section>

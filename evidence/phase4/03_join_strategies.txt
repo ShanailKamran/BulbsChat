@@ -1,0 +1,127 @@
+Timing is on.
+Pager usage is off.
+=========================================================================
+STRATEGY 1: BROADCAST JOIN (Distributed Table + Reference Table)
+=========================================================================
+                                                                                QUERY PLAN                                                                                
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit  (cost=2453.45..2453.48 rows=15 width=224) (actual time=47.628..47.631 rows=15 loops=1)
+   Buffers: shared hit=78
+   ->  Sort  (cost=2453.45..2703.45 rows=100000 width=224) (actual time=47.626..47.628 rows=15 loops=1)
+         Sort Key: remote_scan.total_messages DESC
+         Sort Method: quicksort  Memory: 26kB
+         Buffers: shared hit=78
+         ->  Custom Scan (Citus Adaptive)  (cost=0.00..0.00 rows=100000 width=224) (actual time=47.591..47.594 rows=25 loops=1)
+               Task Count: 6
+               Tuple data received from nodes: 478 bytes
+               Tasks Shown: One of 6
+               ->  Task
+                     Tuple data received from node: 287 bytes
+                     Node: host=citus-coord-khi port=5432 dbname=bulbschat
+                     ->  Limit  (cost=1327.40..1327.44 rows=15 width=21) (actual time=21.100..21.105 rows=15 loops=1)
+                           Buffers: shared hit=513
+                           ->  Sort  (cost=1327.40..1327.45 rows=20 width=21) (actual time=21.100..21.102 rows=15 loops=1)
+                                 Sort Key: (count(*)) DESC
+                                 Sort Method: quicksort  Memory: 26kB
+                                 Buffers: shared hit=513
+                                 ->  HashAggregate  (cost=1326.77..1326.97 rows=20 width=21) (actual time=21.087..21.092 rows=20 loops=1)
+                                       Group Key: m.region_code, c.server_name
+                                       Batches: 1  Memory Usage: 24kB
+                                       Buffers: shared hit=513
+                                       ->  Hash Join  (cost=2.35..1026.77 rows=40000 width=13) (actual time=0.049..11.180 rows=40000 loops=1)
+                                             Hash Cond: (m.channel_id = c.channel_id)
+                                             Buffers: shared hit=513
+                                             ->  Seq Scan on messages_dist_102013 m  (cost=0.00..912.00 rows=40000 width=8) (actual time=0.007..3.433 rows=40000 loops=1)
+                                                   Buffers: shared hit=512
+                                             ->  Hash  (cost=1.60..1.60 rows=60 width=13) (actual time=0.034..0.036 rows=60 loops=1)
+                                                   Buckets: 1024  Batches: 1  Memory Usage: 11kB
+                                                   Buffers: shared hit=1
+                                                   ->  Seq Scan on channels_ref_102009 c  (cost=0.00..1.60 rows=60 width=13) (actual time=0.004..0.013 rows=60 loops=1)
+                                                         Buffers: shared hit=1
+                         Planning:
+                           Buffers: shared hit=40
+                         Planning Time: 0.298 ms
+                         Execution Time: 21.149 ms
+               Buffers: shared hit=75
+ Planning:
+   Buffers: shared hit=395
+ Planning Time: 2.986 ms
+ Execution Time: 47.681 ms
+(42 rows)
+
+Time: 53.252 ms
+=========================================================================
+STRATEGY 2: CO-LOCATED JOIN (Messages + Derived ReadReceipts on region_code)
+=========================================================================
+                                                                             QUERY PLAN                                                                             
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (Citus Sorted Merge Adaptive)  (cost=0.00..0.00 rows=100000 width=46) (actual time=15.670..15.671 rows=0 loops=1)
+   Task Count: 6
+   Tuple data received from nodes: 0 bytes
+   Tasks Shown: One of 6
+   ->  Task
+         Tuple data received from node: 0 bytes
+         Node: host=citus-coord-khi port=5432 dbname=bulbschat
+         ->  Sort  (cost=1687.53..1687.54 rows=2 width=12) (actual time=12.597..12.599 rows=0 loops=1)
+               Sort Key: m.region_code
+               Sort Method: quicksort  Memory: 25kB
+               Buffers: shared hit=640
+               ->  HashAggregate  (cost=1687.50..1687.52 rows=2 width=12) (actual time=12.594..12.595 rows=0 loops=1)
+                     Group Key: m.region_code
+                     Batches: 1  Memory Usage: 24kB
+                     Buffers: shared hit=640
+                     ->  Hash Join  (cost=458.00..1685.00 rows=500 width=4) (actual time=12.592..12.593 rows=0 loops=1)
+                           Hash Cond: (((m.region_code)::text = (r.region_code)::text) AND (m.channel_id = r.channel_id) AND (m.sender_id = r.user_id))
+                           Join Filter: (m.message_id > r.last_read_message_id)
+                           Buffers: shared hit=640
+                           ->  Seq Scan on messages_dist_102013 m  (cost=0.00..912.00 rows=40000 width=20) (actual time=0.008..2.824 rows=40000 loops=1)
+                                 Buffers: shared hit=512
+                           ->  Hash  (cost=248.00..248.00 rows=12000 width=20) (actual time=3.803..3.804 rows=12000 loops=1)
+                                 Buckets: 16384  Batches: 1  Memory Usage: 738kB
+                                 Buffers: shared hit=128
+                                 ->  Seq Scan on read_receipts_dist_102019 r  (cost=0.00..248.00 rows=12000 width=20) (actual time=0.010..1.321 rows=12000 loops=1)
+                                       Buffers: shared hit=128
+             Planning:
+               Buffers: shared hit=47
+             Planning Time: 0.383 ms
+             Execution Time: 12.802 ms
+   Buffers: shared hit=3
+ Planning:
+   Buffers: shared hit=157
+ Planning Time: 0.912 ms
+ Execution Time: 15.687 ms
+(35 rows)
+
+Time: 17.763 ms
+=========================================================================
+STRATEGY 3: REPARTITION JOIN (messages_dist [region_code] JOIN user_activity_dist [user_id])
+=========================================================================
+SET
+Time: 0.160 ms
+                                                           QUERY PLAN                                                            
+---------------------------------------------------------------------------------------------------------------------------------
+ Sort  (cost=1013.14..1013.64 rows=200 width=78) (actual time=417.014..417.017 rows=3 loops=1)
+   Sort Key: remote_scan.region_code
+   Sort Method: quicksort  Memory: 25kB
+   ->  HashAggregate  (cost=1000.00..1005.50 rows=200 width=78) (actual time=416.993..416.997 rows=3 loops=1)
+         Group Key: remote_scan.region_code
+         Batches: 1  Memory Usage: 40kB
+         ->  Custom Scan (Citus Adaptive)  (cost=0.00..0.00 rows=100000 width=62) (actual time=416.967..416.971 rows=36 loops=1)
+               Task Count: 12
+               Tuple data received from nodes: 972 bytes
+               Tasks Shown: None, not supported for re-partition queries
+               ->  MapMergeJob
+                     Map Task Count: 6
+                     Merge Task Count: 12
+               ->  MapMergeJob
+                     Map Task Count: 6
+                     Merge Task Count: 12
+ Planning:
+   Buffers: shared hit=156
+ Planning Time: 1.773 ms
+ Execution Time: 417.122 ms
+(20 rows)
+
+Time: 439.817 ms
+RESET
+Time: 0.232 ms

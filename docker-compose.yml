@@ -1,0 +1,28 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: bulbschat-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-bulbschat}
+      POSTGRES_USER: ${POSTGRES_USER:-bulbschat_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bulbschat_dev_password_change_me}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - bulbschat_pgdata:/var/lib/postgresql/data
+      - ./db/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./db/02_views.sql:/docker-entrypoint-initdb.d/02_views.sql:ro
+      - ./db/03_functions_procedures.sql:/docker-entrypoint-initdb.d/03_functions_procedures.sql:ro
+      - ./db/04_triggers.sql:/docker-entrypoint-initdb.d/04_triggers.sql:ro
+      - ./db/05_seed_sample.sql:/docker-entrypoint-initdb.d/05_seed_sample.sql:ro
+      - ./db/07_identity_tables.sql:/docker-entrypoint-initdb.d/07_identity_tables.sql:ro
+      - ./db:/workspace/db:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bulbschat_admin} -d ${POSTGRES_DB:-bulbschat}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  bulbschat_pgdata:

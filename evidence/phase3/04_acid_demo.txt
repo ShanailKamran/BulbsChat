@@ -1,0 +1,32 @@
+Pager usage is off.
+=== 1. ATOMICITY & ROLLBACK DEMO ===
+BEGIN
+INSERT 0 1
+         name         |       slug        
+----------------------+-------------------
+ Rollback Test Server | rollback-test-srv
+(1 row)
+
+ROLLBACK
+--- After ROLLBACK (must return 0 rows) ---
+ remaining_after_rollback 
+--------------------------
+                        0
+(1 row)
+
+=== 2. SAVEPOINT & PARTIAL ROLLBACK + COMMIT DEMO ===
+BEGIN
+INSERT 0 1
+INSERT 0 1
+SAVEPOINT
+INSERT 0 1
+ROLLBACK
+INSERT 0 1
+COMMIT
+--- After COMMIT: server and committed-channel persist, aborted-channel rolled back ---
+     slug      |   channel_name    
+---------------+-------------------
+ savepoint-srv | committed-channel
+(1 row)
+
+DELETE 1

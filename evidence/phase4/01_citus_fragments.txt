@@ -1,0 +1,109 @@
+Pager usage is off.
+psql:/workspace/sql/01_citus_fragments.sql:14: NOTICE:  extension "citus" already exists, skipping
+CREATE EXTENSION
+ citus_set_coordinator_host 
+----------------------------
+ 
+(1 row)
+
+DO
+ citus_set_node_property 
+-------------------------
+ 
+(1 row)
+
+=== Active Cluster Nodes (3 Sites: KHI, LHE, ISB) ===
+ nodeid |     nodename     | nodeport | noderole | shouldhaveshards | isactive 
+--------+------------------+----------+----------+------------------+----------
+      1 | citus-coord-khi  |     5432 | primary  | t                | t
+      2 | citus-worker-lhe |     5432 | primary  | t                | t
+      3 | citus-worker-isb |     5432 | primary  | t                | t
+(3 rows)
+
+psql:/workspace/sql/01_citus_fragments.sql:39: NOTICE:  view "v_users_reconstructed" does not exist, skipping
+DROP VIEW
+psql:/workspace/sql/01_citus_fragments.sql:40: NOTICE:  table "read_receipts_dist" does not exist, skipping
+DROP TABLE
+psql:/workspace/sql/01_citus_fragments.sql:41: NOTICE:  table "messages_dist" does not exist, skipping
+DROP TABLE
+psql:/workspace/sql/01_citus_fragments.sql:42: NOTICE:  table "user_activity_dist" does not exist, skipping
+DROP TABLE
+DROP TABLE
+DROP TABLE
+psql:/workspace/sql/01_citus_fragments.sql:43: NOTICE:  table "channels_ref" does not exist, skipping
+psql:/workspace/sql/01_citus_fragments.sql:44: NOTICE:  table "users_profile" does not exist, skipping
+DROP TABLE
+psql:/workspace/sql/01_citus_fragments.sql:45: NOTICE:  table "users_credentials" does not exist, skipping
+CREATE TABLE
+ create_reference_table 
+------------------------
+ 
+(1 row)
+
+CREATE TABLE
+psql:/workspace/sql/01_citus_fragments.sql:80: WARNING:  "view v_users_reconstructed" has dependency to "table users_credentials" that is not in Citus' metadata
+DETAIL:  "view v_users_reconstructed" will be created only locally
+HINT:  Distribute "table users_credentials" first to distribute "view v_users_reconstructed"
+CREATE VIEW
+CREATE TABLE
+ create_reference_table 
+------------------------
+ 
+(1 row)
+
+SET
+CREATE TABLE
+ create_distributed_table 
+--------------------------
+ 
+(1 row)
+
+CREATE TABLE
+ create_distributed_table 
+--------------------------
+ 
+(1 row)
+
+CREATE TABLE
+ create_distributed_table 
+--------------------------
+ 
+(1 row)
+
+INSERT 0 3000
+INSERT 0 3000
+INSERT 0 60
+INSERT 0 60000
+INSERT 0 18000
+INSERT 0 3000
+ANALYZE
+=== Shard Placement Across 3 Sites (Karachi, Lahore, Islamabad) ===
+     table_name     |     nodename     | shard_count | total_bytes 
+--------------------+------------------+-------------+-------------
+ users_profile      | citus-coord-khi  |           1 |      638976
+ users_profile      | citus-worker-isb |           1 |      638976
+ users_profile      | citus-worker-lhe |           1 |      638976
+ channels_ref       | citus-coord-khi  |           1 |       24576
+ channels_ref       | citus-worker-isb |           1 |       24576
+ channels_ref       | citus-worker-lhe |           1 |       24576
+ messages_dist      | citus-coord-khi  |           2 |     5529600
+ messages_dist      | citus-worker-isb |           2 |     3121152
+ messages_dist      | citus-worker-lhe |           2 |       32768
+ read_receipts_dist | citus-coord-khi  |           2 |     1474560
+ read_receipts_dist | citus-worker-isb |           2 |      761856
+ read_receipts_dist | citus-worker-lhe |           2 |       16384
+ user_activity_dist | citus-coord-khi  |           2 |      180224
+ user_activity_dist | citus-worker-isb |           2 |      180224
+ user_activity_dist | citus-worker-lhe |           2 |      180224
+(15 rows)
+
+=== Vertical Fragment Reconstruction Sample ===
+ user_id | user_name |  display_name  | home_region |         email          | two_factor_enabled 
+---------+-----------+----------------+-------------+------------------------+--------------------
+       1 | user_1    | Bulbs Member 1 | LHE         | user_1@bulbschat.local | f
+       2 | user_2    | Bulbs Member 2 | ISB         | user_2@bulbschat.local | f
+       3 | user_3    | Bulbs Member 3 | KHI         | user_3@bulbschat.local | f
+       4 | user_4    | Bulbs Member 4 | LHE         | user_4@bulbschat.local | t
+       5 | user_5    | Bulbs Member 5 | ISB         | user_5@bulbschat.local | f
+(5 rows)
+

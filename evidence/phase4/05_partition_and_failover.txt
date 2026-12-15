@@ -1,0 +1,65 @@
+=========================================================================
+TEST 1: NETWORK PARTITION (docker network disconnect citus-worker-isb)
+=========================================================================
+Partitioned citus-worker-isb from bulbschat-cluster-net.
+--- Querying distributed table while Islamabad is partitioned (expected error on ISB shards) ---
+ERROR:  connection to the remote node bulbschat_admin@citus-worker-isb:5432 failed with the following error: could not translate host name "citus-worker-isb" to address: Name or service not known
+--- Querying local/Lahore data unaffected by partition (single-shard query on KHI/LHE) ---
+ reference_channels_available 
+------------------------------
+                           60
+(1 row)
+
+--- Healing network partition (docker network connect) ---
+ region_code | count 
+-------------+-------
+ ISB         | 20000
+ KHI         | 20000
+ LHE         | 20000
+(3 rows)
+
+
+=========================================================================
+TEST 2: NODE STOP (docker stop citus-worker-lhe) & REPLICA PROMOTION FAILOVER
+=========================================================================
+Stopping Lahore primary (citus-worker-lhe)...
+--- Confirming citus-worker-lhe-replica is currently in standby recovery mode ---
+ before_promote_is_recovery 
+----------------------------
+ t
+(1 row)
+
+--- Promoting citus-worker-lhe-replica to PRIMARY via pg_promote() ---
+ pg_promote 
+------------
+ t
+(1 row)
+
+ after_promote_is_recovery 
+---------------------------
+ f
+(1 row)
+
+--- Updating Citus coordinator metadata to fail over Lahore worker to promoted replica ---
+ citus_update_node 
+-------------------
+ 
+(1 row)
+
+Failover completed in 1478 ms!
+--- Verifying distributed reads & writes succeed after failover to promoted replica ---
+INSERT 0 1
+ region_code | count 
+-------------+-------
+ ISB         | 20000
+ KHI         | 20000
+ LHE         | 20001
+(3 rows)
+
+         nodename         | isactive 
+--------------------------+----------
+ citus-coord-khi          | t
+ citus-worker-lhe-replica | t
+ citus-worker-isb         | t
+(3 rows)
+
