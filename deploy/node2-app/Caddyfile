@@ -9,8 +9,8 @@
 
     encode zstd gzip
 
-    # Reverse proxy HTTP + SignalR WebSockets to Kestrel
-    reverse_proxy 127.0.0.1:5080 {
+    # Reverse proxy HTTP + SignalR WebSockets to Kestrel on port 6969
+    reverse_proxy 127.0.0.1:6969 {
         header_up Host {host}
         header_up X-Real-IP {remote_host}
         header_up X-Forwarded-For {remote_host}

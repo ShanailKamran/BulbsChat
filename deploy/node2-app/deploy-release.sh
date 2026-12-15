@@ -12,7 +12,7 @@ RELEASES_DIR="$BASE_DIR/releases"
 NEW_RELEASE="$RELEASES_DIR/$RELEASE_ID"
 CURRENT_LINK="$BASE_DIR/current"
 PREVIOUS_LINK="$BASE_DIR/previous"
-HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:5080/health}"
+HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:6969/health}"
 
 echo "=== Deploying BulbsChat release $RELEASE_ID ==="
 mkdir -p "$NEW_RELEASE"

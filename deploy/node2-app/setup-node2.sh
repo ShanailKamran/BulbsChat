@@ -21,20 +21,22 @@ MONGO_URI="mongodb://192.168.100.100:27017,192.168.100.100:27018/bulbschat_nosql
 REPO_URL="https://github.com/ShanailKamran/BulbsChat"
 RUNNER_TOKEN=""
 DOMAIN="192.168.100.101"
+SETUP_CADDY=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --db-password)   DB_PASS="$2"; shift 2 ;;
     --repo-url)      REPO_URL="$2"; shift 2 ;;
     --runner-token)  RUNNER_TOKEN="$2"; shift 2 ;;
-    --domain)        DOMAIN="$2"; shift 2 ;;
+    --domain)        DOMAIN="$2"; SETUP_CADDY=1; shift 2 ;;
+    --with-caddy)    SETUP_CADDY=1; shift 1 ;;
     *) echo "Unknown arg: $1"; exit 1 ;;
   esac
 done
 
-echo "=== [1/6] Installing prerequisites (.NET 10 SDK, Caddy, PostgreSQL client, curl) ==="
+echo "=== [1/6] Installing prerequisites (.NET 10 SDK, PostgreSQL client, curl) ==="
 sudo apt-get update -qq
-sudo apt-get install -y -qq curl gnupg lsb-release ca-certificates libicu-dev postgresql-client debian-keyring debian-archive-keyring apt-transport-https
+sudo apt-get install -y -qq curl gnupg lsb-release ca-certificates libicu-dev postgresql-client
 
 if [ ! -x /usr/share/dotnet/dotnet ]; then
   curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh
@@ -43,7 +45,8 @@ if [ ! -x /usr/share/dotnet/dotnet ]; then
 fi
 dotnet --version
 
-if ! command -v caddy >/dev/null 2>&1; then
+if [ "$SETUP_CADDY" -eq 1 ] && ! command -v caddy >/dev/null 2>&1; then
+  sudo apt-get install -y -qq debian-keyring debian-archive-keyring apt-transport-https
   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
   curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list >/dev/null
   sudo apt-get update -qq
@@ -83,14 +86,18 @@ sudo chmod 440 /etc/sudoers.d/bulbsrunner
 sudo systemctl daemon-reload
 sudo systemctl enable bulbschat
 
-echo "=== [5/6] Configuring Caddy reverse proxy ($DOMAIN -> 127.0.0.1:5080) ==="
-sudo cp "$NODE2_DIR/Caddyfile" /etc/caddy/Caddyfile
-if [ "$DOMAIN" != "192.168.100.101" ]; then
-  sudo sed -i "s|{\$BULBSCHAT_DOMAIN:192.168.100.101}|${DOMAIN}|g" /etc/caddy/Caddyfile
-  sudo sed -i "/tls internal/d" /etc/caddy/Caddyfile
+echo "=== [5/6] Caddy Reverse Proxy ==="
+if [ "$SETUP_CADDY" -eq 1 ]; then
+  sudo cp "$NODE2_DIR/Caddyfile" /etc/caddy/Caddyfile
+  if [ "$DOMAIN" != "192.168.100.101" ]; then
+    sudo sed -i "s|{\$BULBSCHAT_DOMAIN:192.168.100.101}|${DOMAIN}|g" /etc/caddy/Caddyfile
+    sudo sed -i "/tls internal/d" /etc/caddy/Caddyfile
+  fi
+  sudo systemctl enable --now caddy
+  sudo systemctl reload caddy
+else
+  echo "Skipping Caddy setup (local testing directly on http://192.168.100.101:6969). Pass --with-caddy later when ready."
 fi
-sudo systemctl enable --now caddy
-sudo systemctl reload caddy
 
 echo "=== [6/6] Installing GitHub Actions Self-Hosted Runner (non-root user: bulbsrunner) ==="
 if [ -n "$RUNNER_TOKEN" ]; then

@@ -10,7 +10,7 @@ Group=bulbschat
 WorkingDirectory=/opt/bulbschat/current
 EnvironmentFile=/etc/bulbschat/bulbschat.env
 Environment=ASPNETCORE_ENVIRONMENT=Production
-Environment=ASPNETCORE_URLS=http://127.0.0.1:5080
+Environment=ASPNETCORE_URLS=http://0.0.0.0:6969
 Environment=DOTNET_ROOT=/usr/share/dotnet
 ExecStart=/usr/share/dotnet/dotnet /opt/bulbschat/current/BulbsChat.Web.dll
 Restart=always
