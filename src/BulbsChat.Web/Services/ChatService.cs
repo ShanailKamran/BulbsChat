@@ -109,7 +109,7 @@ public sealed class ChatService
             .ToListAsync(ct);
 
         return new WorkspaceDto(
-            new UserSummaryDto(user.Id, user.UserName ?? "", user.DisplayName, user.HomeRegion, user.StatusText),
+            new UserSummaryDto(user.Id, user.UserName ?? "", user.DisplayName, user.HomeRegion, user.StatusText, user.AvatarUrl),
             servers,
             dms,
             discoverable);
@@ -608,7 +608,7 @@ public sealed class ChatService
             .AsNoTracking()
             .Where(u => u.IsActive && u.Id != excludeUserId)
             .OrderBy(u => u.DisplayName)
-            .Select(u => new UserSummaryDto(u.Id, u.UserName ?? "", u.DisplayName, u.HomeRegion, u.StatusText))
+            .Select(u => new UserSummaryDto(u.Id, u.UserName ?? "", u.DisplayName, u.HomeRegion, u.StatusText, u.AvatarUrl))
             .ToListAsync(ct);
     }
 }

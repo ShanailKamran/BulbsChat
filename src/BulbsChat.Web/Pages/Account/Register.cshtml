@@ -13,19 +13,19 @@
 
         <label class="field">
             <span>Display Name</span>
-            <input asp-for="Input.DisplayName" autocomplete="name" required maxlength="100" placeholder="e.g. Shanail Kamran" />
+            <input asp-for="Input.DisplayName" autocomplete="name" required maxlength="100" placeholder="Your name" />
             <span asp-validation-for="Input.DisplayName" class="field-error"></span>
         </label>
 
         <label class="field">
             <span>Username</span>
-            <input asp-for="Input.UserName" autocomplete="username" required minlength="3" maxlength="50" placeholder="shanail.kamran" />
+            <input asp-for="Input.UserName" autocomplete="username" required minlength="3" maxlength="50" placeholder="Username" />
             <span asp-validation-for="Input.UserName" class="field-error"></span>
         </label>
 
         <label class="field">
             <span>Email</span>
-            <input asp-for="Input.Email" type="email" autocomplete="email" required maxlength="255" placeholder="you@bulbschat.local" />
+            <input asp-for="Input.Email" type="email" autocomplete="email" required maxlength="255" placeholder="Email address" />
             <span asp-validation-for="Input.Email" class="field-error"></span>
         </label>
 
@@ -48,6 +48,12 @@
             <span>Confirm Password</span>
             <input asp-for="Input.ConfirmPassword" type="password" autocomplete="new-password" required minlength="8" />
             <span asp-validation-for="Input.ConfirmPassword" class="field-error"></span>
+        </label>
+
+        <label class="field">
+            <span>Invite Key</span>
+            <input asp-for="Input.InviteKey" type="password" autocomplete="off" required placeholder="Invite key" />
+            <span asp-validation-for="Input.InviteKey" class="field-error"></span>
         </label>
 
         <button type="submit" class="btn btn-primary">Create Account</button>

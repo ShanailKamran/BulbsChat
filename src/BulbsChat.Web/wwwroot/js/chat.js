@@ -8,7 +8,8 @@
         nextBeforeId: null,
         lastSentPayload: null,
         connection: null,
-        typingTimer: null
+        typingTimer: null,
+        avatars: new Map()
     };
 
     const $ = (id) => document.getElementById(id);
@@ -20,6 +21,9 @@
         closeSidebarBtn: $('closeSidebarBtn'),
         workspaceList: $('workspaceList'),
         currentUserName: $('currentUserName'),
+        avatarBtn: $('avatarBtn'),
+        avatarInput: $('avatarInput'),
+        myAvatar: $('myAvatar'),
         currentUserRegion: $('currentUserRegion'),
         activeChannelName: $('activeChannelName'),
         activeChannelTopic: $('activeChannelTopic'),
@@ -42,7 +46,6 @@
         newDmDialog: $('newDmDialog'),
         newDmForm: $('newDmForm'),
         dmUserSelect: $('dmUserSelect'),
-        searchDialog: $('searchDialog'),
         searchForm: $('searchForm'),
         searchInput: $('searchInput'),
         searchResults: $('searchResults'),
@@ -70,7 +73,9 @@
             } catch { /* ignore */ }
             throw new Error(msg);
         }
-        return res.status === 204 ? null : res.json();
+        // Ok() with no body is common (join/leave/read); res.json() would throw on it.
+        const text = await res.text();
+        return text ? JSON.parse(text) : null;
     }
 
     function toggleSidebar(open) {
@@ -83,6 +88,19 @@
         const div = document.createElement('div');
         div.textContent = str ?? '';
         return div.innerHTML;
+    }
+
+    function avatarHtml(userId, name) {
+        const url = state.avatars.get(userId);
+        if (url) return `<img class="avatar" src="${escapeHtml(url)}" alt="" loading="lazy">`;
+        const initial = (name || '?').trim().charAt(0).toUpperCase() || '?';
+        return `<span class="avatar" aria-hidden="true">${escapeHtml(initial)}</span>`;
+    }
+
+    async function loadUsers() {
+        const users = await api('/api/users');
+        for (const u of users) state.avatars.set(u.id, u.avatarUrl || null);
+        return users;
     }
 
     function formatTime(iso) {
@@ -129,12 +147,15 @@
                    </div>`
                 : '';
             return `<article class="msg-card ${isOwn ? 'own' : ''}" data-msg-id="${m.id}">
-                <div class="msg-meta">
-                    <span class="msg-sender">${escapeHtml(m.senderDisplayName)}</span>
-                    <span class="msg-time">${formatTime(m.clientSentAt)}${editedTag}</span>
+                ${avatarHtml(m.senderId, m.senderDisplayName)}
+                <div class="msg-main">
+                    <div class="msg-meta">
+                        <span class="msg-sender">${escapeHtml(m.senderDisplayName)}</span>
+                        <span class="msg-time">${formatTime(m.clientSentAt)}${editedTag}</span>
+                    </div>
+                    <div class="msg-body">${escapeHtml(m.content)}</div>
+                    ${actions}
                 </div>
-                <div class="msg-body">${escapeHtml(m.content)}</div>
-                ${actions}
             </article>`;
         }).join('');
 
@@ -148,6 +169,9 @@
         if (!ws) return;
 
         els.currentUserName.textContent = ws.currentUser.displayName;
+        state.avatars.set(ws.currentUser.id, ws.currentUser.avatarUrl || null);
+        els.myAvatar.outerHTML = avatarHtml(ws.currentUser.id, ws.currentUser.displayName).replace('class="avatar"', 'class="avatar" id="myAvatar"');
+        els.myAvatar = $('myAvatar');
         els.currentUserRegion.textContent = `@${ws.currentUser.userName} · ${ws.currentUser.homeRegion}`;
 
         let html = '';
@@ -307,6 +331,7 @@
             .build();
 
         conn.on('MessageReceived', async (msg) => {
+            if (!state.avatars.has(msg.senderId)) await loadUsers().catch(() => {});
             if (state.activeChannel?.id === msg.channelId) {
                 upsertMessage(msg);
                 renderMessages(true);
@@ -381,16 +406,19 @@
     });
 
     $('openNewServerBtn').addEventListener('click', () => els.newServerDialog.showModal());
-    $('openSearchBtn').addEventListener('click', () => els.searchDialog.showModal());
     $('openNewDmBtn').addEventListener('click', async () => {
-        const users = await api('/api/users');
+        const users = await loadUsers();
         els.dmUserSelect.innerHTML = users.map(u =>
             `<option value="${u.id}">${escapeHtml(u.displayName)} (@${escapeHtml(u.userName)} · ${u.homeRegion})</option>`
         ).join('');
         els.newDmDialog.showModal();
     });
 
-    els.workspaceList.addEventListener('click', async (e) => {
+    els.workspaceList.addEventListener('click', (e) => {
+        onWorkspaceClick(e).catch(err => showToast(err.message));
+    });
+
+    async function onWorkspaceClick(e) {
         const chBtn = e.target.closest('[data-channel-id]');
         if (chBtn) {
             await selectChannel(chBtn.dataset.channelId);
@@ -411,12 +439,18 @@
         }
         const leaveBtn = e.target.closest('[data-leave-server]');
         if (leaveBtn) {
+            if (!confirm('Leave this server?')) return;
             await api(`/api/servers/${leaveBtn.dataset.leaveServer}/leave`, { method: 'POST' });
             showToast('Left server.');
             state.activeChannel = null;
+            els.activeChannelName.textContent = 'Select a channel';
+            els.activeChannelTopic.textContent = '';
+            els.messagesList.innerHTML = '';
+            els.messageInput.disabled = true;
+            els.sendBtn.disabled = true;
             await loadWorkspace(true);
         }
-    });
+    }
 
     els.composerForm.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -574,13 +608,30 @@
         }
     });
 
+    function showSearch(on) {
+        els.searchResults.hidden = !on;
+        els.workspaceList.hidden = on;
+    }
+
+    els.searchInput.addEventListener('input', () => {
+        if (!els.searchInput.value.trim()) showSearch(false);
+    });
+
     els.searchForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         const q = els.searchInput.value.trim();
-        if (!q) return;
-        const hits = await api(`/api/search?q=${encodeURIComponent(q)}`);
+        if (!q) { showSearch(false); return; }
+        showSearch(true);
+        els.searchResults.innerHTML = '<p class="muted-pad">Searching…</p>';
+        let hits;
+        try {
+            hits = await api(`/api/search?q=${encodeURIComponent(q)}`);
+        } catch (err) {
+            els.searchResults.innerHTML = `<p class="muted-pad">${escapeHtml(err.message)}</p>`;
+            return;
+        }
         if (!hits.length) {
-            els.searchResults.innerHTML = '<p class="muted">No matching messages found.</p>';
+            els.searchResults.innerHTML = '<p class="muted-pad">No matching messages.</p>';
             return;
         }
         els.searchResults.innerHTML = hits.map(h => `
@@ -596,13 +647,37 @@
     els.searchResults.addEventListener('click', async (e) => {
         const hit = e.target.closest('[data-jump-channel]');
         if (!hit) return;
-        els.searchDialog.close();
+        els.searchInput.value = '';
+        showSearch(false);
         await selectChannel(hit.dataset.jumpChannel);
+    });
+
+    els.avatarBtn.addEventListener('click', () => els.avatarInput.click());
+    els.avatarInput.addEventListener('change', async () => {
+        const file = els.avatarInput.files[0];
+        els.avatarInput.value = '';
+        if (!file) return;
+        if (file.size > 2 * 1024 * 1024) { showToast('Image must be 2 MB or smaller.'); return; }
+        const fd = new FormData();
+        fd.append('file', file);
+        try {
+            const res = await fetch('/api/me/avatar', { method: 'POST', body: fd });
+            const body = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(body.error || `Upload failed (${res.status})`);
+            state.avatars.set(state.workspace.currentUser.id, body.avatarUrl);
+            state.workspace.currentUser.avatarUrl = body.avatarUrl;
+            renderWorkspace();
+            renderMessages(false);
+            showToast('Profile picture updated.');
+        } catch (err) {
+            showToast(err.message);
+        }
     });
 
     // Boot
     (async () => {
         try {
+            await loadUsers().catch(() => {});
             await loadWorkspace(true);
             await initSignalR();
         } catch (err) {

@@ -5,7 +5,8 @@ public sealed record UserSummaryDto(
     string UserName,
     string DisplayName,
     string HomeRegion,
-    string? StatusText
+    string? StatusText,
+    string? AvatarUrl = null
 );
 
 public sealed record ChannelSummaryDto(
@@ -117,3 +118,5 @@ public sealed record SearchHitDto(
     DateTimeOffset ClientSentAt,
     float Rank
 );
+
+public sealed record AgentLoginRequest(string? UserName, string? Password);

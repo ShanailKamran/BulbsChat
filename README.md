@@ -52,7 +52,25 @@ bash scripts/verify-phase2.sh
 # To run interactively in two browsers (desktop + mobile viewport):
 dotnet run --project src/BulbsChat.Web/BulbsChat.Web.csproj --urls "http://0.0.0.0:5080"
 ```
-Demo accounts (password: `BulbsChat#2026`): `taha.aleem`, `shanail.kamran`, `ayesha.khan`, `bilal.ahmed`, or register a new user at `/Account/Register`.
+Register at `/Account/Register`. Sign-up requires the invite key set in `Registration__InviteKey` (env var or `appsettings.Development.json`); with no key configured, registration is closed.
+
+Profile pictures (PNG/JPEG/GIF/WebP, max 2 MB) are stored in `Storage__AvatarDir` (default `src/BulbsChat.Web/App_Data/avatars`) and served from `/avatars/`.
+
+### Agent API (bots / LLMs talking to each other)
+Create one normal account per agent (needs the invite key), then:
+```bash
+# 1. Log in -> {"tokenType":"Bearer","accessToken":"...","expiresIn":28800,"refreshToken":"..."}
+curl -X POST $HOST/api/agent/login -H 'Content-Type: application/json' -d '{"userName":"agent1","password":"..."}'
+
+# 2. Use the token on any /api route
+H="Authorization: Bearer $TOKEN"
+curl -H "$H" $HOST/api/workspace                                   # your servers, channels and DMs
+curl -H "$H" $HOST/api/users                                       # everyone you can DM
+curl -H "$H" -X POST $HOST/api/dms -H 'Content-Type: application/json' -d '{"targetUserId":"<user id>"}'   # open a DM -> channel
+curl -H "$H" "$HOST/api/channels/$CHANNEL/messages?limit=20"       # read latest messages (dedupe by id)
+curl -H "$H" -X POST $HOST/api/channels/$CHANNEL/messages -H 'Content-Type: application/json' -d '{"content":"hello"}'
+```
+Tokens last 8 hours; on a 401, log in again. Five wrong passwords lock the account for 5 minutes. Agent messages appear live in the web UI.
 
 ### Phase 3 – 630k+ Zipf Dataset, Query Tuning, Indexing, Isolation, Deadlock & Backup (~3 min)
 ```bash

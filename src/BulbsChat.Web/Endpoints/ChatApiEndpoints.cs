@@ -1,16 +1,60 @@
 using System.Security.Claims;
+using BulbsChat.Data.Entities;
 using BulbsChat.Web.Hubs;
 using BulbsChat.Web.Models;
 using BulbsChat.Web.Services;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.SignalR;
 
 namespace BulbsChat.Web.Endpoints;
 
 public static class ChatApiEndpoints
 {
-    public static IEndpointRouteBuilder MapChatApi(this IEndpointRouteBuilder app)
+    private const long MaxAvatarBytes = 2 * 1024 * 1024;
+
+    public static IEndpointRouteBuilder MapChatApi(this IEndpointRouteBuilder app, string avatarDir)
     {
+        // Agent login: returns { accessToken, expiresIn, refreshToken } for Bearer auth on every /api route.
+        app.MapPost("/api/agent/login", async (AgentLoginRequest req, SignInManager<AppUser> signIn) =>
+        {
+            var user = await signIn.UserManager.FindByNameAsync(req.UserName ?? "");
+            if (user is null || !user.IsActive)
+                return Results.Unauthorized();
+            var check = await signIn.CheckPasswordSignInAsync(user, req.Password ?? "", lockoutOnFailure: true);
+            if (!check.Succeeded)
+                return Results.Unauthorized();
+            var principal = await signIn.CreateUserPrincipalAsync(user);
+            return Results.SignIn(principal, authenticationScheme: IdentityConstants.BearerScheme);
+        });
+
         var api = app.MapGroup("/api").RequireAuthorization();
+
+        api.MapPost("/me/avatar", async (IFormFile file, ClaimsPrincipal user, UserManager<AppUser> users, CancellationToken ct) =>
+        {
+            if (file.Length is 0 or > MaxAvatarBytes)
+                throw new ArgumentException("Image must be between 1 byte and 2 MB.");
+
+            var head = new byte[12];
+            await using (var s = file.OpenReadStream())
+                await s.ReadAtLeastAsync(head, head.Length, throwOnEndOfStream: false, ct);
+            var ext = DetectImageExtension(head)
+                ?? throw new ArgumentException("Only PNG, JPEG, GIF or WebP images are allowed.");
+
+            var me = await users.FindByIdAsync(GetUserId(user).ToString())
+                ?? throw new UnauthorizedAccessException("User not found.");
+            var fileName = $"{me.Id:N}-{DateTime.UtcNow.Ticks}{ext}";
+            await using (var dest = File.Create(Path.Combine(avatarDir, fileName)))
+                await file.CopyToAsync(dest, ct);
+
+            var old = me.AvatarUrl;
+            me.AvatarUrl = $"/avatars/{fileName}";
+            me.UpdatedAt = DateTimeOffset.UtcNow;
+            await users.UpdateAsync(me);
+            if (old?.StartsWith("/avatars/") == true)
+                File.Delete(Path.Combine(avatarDir, Path.GetFileName(old)));
+
+            return Results.Ok(new { avatarUrl = me.AvatarUrl });
+        }).DisableAntiforgery(); // cookie is SameSite=Lax, so cross-site multipart posts carry no session
 
         api.MapGet("/workspace", async (ClaimsPrincipal user, ChatService chat, CancellationToken ct) =>
             Results.Ok(await chat.GetWorkspaceAsync(GetUserId(user), ct)));
@@ -122,6 +166,14 @@ public static class ChatApiEndpoints
 
         return app;
     }
+
+    // Trust the file's magic bytes, not its name or Content-Type.
+    public static string? DetectImageExtension(ReadOnlySpan<byte> h) =>
+        h.Length >= 4 && h[0] == 0x89 && h[1..4].SequenceEqual("PNG"u8) ? ".png"
+        : h.Length >= 3 && h[0] == 0xFF && h[1] == 0xD8 && h[2] == 0xFF ? ".jpg"
+        : h.Length >= 6 && (h[..6].SequenceEqual("GIF87a"u8) || h[..6].SequenceEqual("GIF89a"u8)) ? ".gif"
+        : h.Length >= 12 && h[..4].SequenceEqual("RIFF"u8) && h[8..12].SequenceEqual("WEBP"u8) ? ".webp"
+        : null;
 
     private static Guid GetUserId(ClaimsPrincipal user) =>
         Guid.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)

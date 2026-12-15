@@ -17,17 +17,25 @@
             <button type="button" class="icon-btn mobile-only" id="closeSidebarBtn" aria-label="Close channels menu">✕</button>
         </div>
 
+        <form class="sidebar-search" id="searchForm" role="search">
+            <input type="search" id="searchInput" placeholder="Search messages" aria-label="Search messages" maxlength="200" />
+        </form>
+
         <div class="sidebar-actions">
             <button type="button" class="btn btn-sm btn-primary" id="openNewServerBtn">+ Server</button>
             <button type="button" class="btn btn-sm btn-secondary" id="openNewDmBtn">+ DM</button>
-            <button type="button" class="btn btn-sm btn-ghost" id="openSearchBtn" title="Search messages">Search</button>
         </div>
 
+        <div class="sidebar-scroll search-results" id="searchResults" hidden></div>
         <div class="sidebar-scroll" id="workspaceList">
             <p class="muted-pad">Loading workspace…</p>
         </div>
 
         <div class="sidebar-footer">
+            <button type="button" class="avatar-btn" id="avatarBtn" title="Change profile picture" aria-label="Change profile picture">
+                <span class="avatar" id="myAvatar" aria-hidden="true">?</span>
+            </button>
+            <input type="file" id="avatarInput" accept="image/png,image/jpeg,image/gif,image/webp" hidden />
             <div class="user-pill">
                 <span class="user-name" id="currentUserName">…</span>
                 <span class="user-region" id="currentUserRegion">KHI</span>
@@ -64,7 +72,7 @@
         </div>
 
         <form class="composer" id="composerForm" autocomplete="off">
-            <input type="text" id="messageInput" placeholder="Write a message…" maxlength="4000" required disabled aria-label="Message text" />
+            <input type="text" id="messageInput" placeholder="Message" maxlength="4000" required disabled aria-label="Message text" />
             <button type="submit" class="btn btn-primary" id="sendBtn" disabled>Send</button>
         </form>
     </section>
@@ -76,11 +84,11 @@
     <form id="newServerForm" class="modal-form">
         <label class="field">
             <span>Server Name</span>
-            <input name="name" required minlength="2" maxlength="100" autofocus placeholder="e.g. Islamabad Team" />
+            <input name="name" required minlength="2" maxlength="100" autofocus placeholder="Server name" />
         </label>
         <label class="field">
             <span>Slug (lowercase, hyphens)</span>
-            <input name="slug" required pattern="^[a-z0-9]+(-[a-z0-9]+)*$" maxlength="100" placeholder="islamabad-team" />
+            <input name="slug" required pattern="^[a-z0-9]+(-[a-z0-9]+)*$" maxlength="100" placeholder="server-name" />
         </label>
         <label class="field">
             <span>Description</span>
@@ -111,11 +119,11 @@
         <input type="hidden" name="serverId" />
         <label class="field">
             <span>Channel Name</span>
-            <input name="name" required minlength="1" maxlength="100" autofocus placeholder="e.g. backend-dev" />
+            <input name="name" required minlength="1" maxlength="100" autofocus placeholder="channel-name" />
         </label>
         <label class="field">
             <span>Topic</span>
-            <input name="topic" maxlength="300" placeholder="What is this channel about?" />
+            <input name="topic" maxlength="300" placeholder="Optional topic" />
         </label>
         <label class="field">
             <span>Type</span>
@@ -143,18 +151,6 @@
             <button type="submit" class="btn btn-primary">Open DM</button>
         </div>
     </form>
-</dialog>
-
-<dialog id="searchDialog" class="modal modal-wide" aria-labelledby="searchTitle">
-    <h1 id="searchTitle">Full-Text Search (PostgreSQL FTS)</h1>
-    <form id="searchForm" class="search-bar">
-        <input type="search" id="searchInput" placeholder="Search messages (e.g. PostgreSQL OR BCNF)…" autofocus required />
-        <button type="submit" class="btn btn-primary">Search</button>
-        <button type="button" class="btn btn-ghost" data-close>Close</button>
-    </form>
-    <div id="searchResults" class="search-results">
-        <p class="muted">Enter keywords to search across your servers and DMs.</p>
-    </div>
 </dialog>
 
 <dialog id="editMessageDialog" class="modal" aria-labelledby="editMsgTitle">

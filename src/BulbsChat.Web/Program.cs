@@ -3,9 +3,11 @@ using BulbsChat.Data.Entities;
 using BulbsChat.Web.Endpoints;
 using BulbsChat.Web.Hubs;
 using BulbsChat.Web.Services;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.FileProviders;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -35,6 +37,14 @@ builder.Services.ConfigureApplicationCookie(options =>
     options.Cookie.HttpOnly = true;
     options.Cookie.SameSite = SameSiteMode.Lax;
 });
+
+// Agents (scripts/LLMs) log in at /api/agent/login and send "Authorization: Bearer <token>".
+builder.Services.AddAuthentication()
+    .AddBearerToken(IdentityConstants.BearerScheme, o => o.BearerTokenExpiration = TimeSpan.FromHours(8));
+builder.Services.AddAuthorization(o => o.DefaultPolicy =
+    new AuthorizationPolicyBuilder(IdentityConstants.ApplicationScheme, IdentityConstants.BearerScheme)
+        .RequireAuthenticatedUser()
+        .Build());
 
 builder.Services.AddScoped<ChatService>();
 builder.Services.AddRazorPages();
@@ -76,16 +86,24 @@ if (!app.Environment.IsDevelopment())
 }
 
 app.UseStaticFiles();
+
+// Avatars live outside the release folder so they survive deploys.
+var avatarDir = builder.Configuration["Storage:AvatarDir"]
+    ?? Path.Combine(app.Environment.ContentRootPath, "App_Data", "avatars");
+Directory.CreateDirectory(avatarDir);
+app.UseStaticFiles(new StaticFileOptions
+{
+    FileProvider = new PhysicalFileProvider(avatarDir),
+    RequestPath = "/avatars"
+});
 app.UseRouting();
 app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapRazorPages();
-app.MapChatApi();
+app.MapChatApi(avatarDir);
 app.MapHub<ChatHub>("/hubs/chat");
 app.MapHealthChecks("/health");
-
-await DemoUserSeeder.EnsureDemoPasswordsAsync(app.Services);
 
 app.Run();
 

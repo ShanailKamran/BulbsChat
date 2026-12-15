@@ -6,14 +6,14 @@
 
 <section class="auth-card">
     <h1>Sign in to BulbsChat</h1>
-    <p class="meta">Use your username or email. Demo users: <code>taha.aleem</code> / <code>shanail.kamran</code> (password: <code>BulbsChat#2026</code>).</p>
+    <p class="meta">Use your username or email.</p>
 
     <form method="post" class="auth-form">
         <div asp-validation-summary="ModelOnly" class="validation-error" role="alert"></div>
 
         <label class="field">
             <span>Username or Email</span>
-            <input asp-for="Input.Identifier" autocomplete="username" required autofocus placeholder="shanail.kamran" />
+            <input asp-for="Input.Identifier" autocomplete="username" required autofocus placeholder="Username or email" />
             <span asp-validation-for="Input.Identifier" class="field-error"></span>
         </label>
 

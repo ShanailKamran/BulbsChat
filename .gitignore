@@ -40,3 +40,6 @@ desktop.ini
 !.vscode/extensions.json
 !.vscode/settings.json
 .idea/
+
+# Uploaded avatars (local dev)
+src/BulbsChat.Web/App_Data/

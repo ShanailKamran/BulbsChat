@@ -1,4 +1,6 @@
 using System.ComponentModel.DataAnnotations;
+using System.Security.Cryptography;
+using System.Text;
 using BulbsChat.Data;
 using BulbsChat.Data.Entities;
 using Microsoft.AspNetCore.Identity;
@@ -13,12 +15,15 @@ public class RegisterModel : PageModel
     private readonly UserManager<AppUser> _userManager;
     private readonly SignInManager<AppUser> _signInManager;
     private readonly BulbsChatDbContext _db;
+    private readonly string? _inviteKey;
 
     public RegisterModel(
         UserManager<AppUser> userManager,
         SignInManager<AppUser> signInManager,
-        BulbsChatDbContext db)
+        BulbsChatDbContext db,
+        IConfiguration config)
     {
+        _inviteKey = config["Registration:InviteKey"];
         _userManager = userManager;
         _signInManager = signInManager;
         _db = db;
@@ -48,6 +53,9 @@ public class RegisterModel : PageModel
         [Required, Compare(nameof(Password), ErrorMessage = "Passwords do not match.")]
         [DataType(DataType.Password)]
         public string ConfirmPassword { get; set; } = string.Empty;
+
+        [Required, StringLength(200)]
+        public string InviteKey { get; set; } = string.Empty;
     }
 
     public IActionResult OnGet()
@@ -61,6 +69,14 @@ public class RegisterModel : PageModel
     {
         if (!ModelState.IsValid)
             return Page();
+
+        // Fail closed: no configured key means nobody can register.
+        if (string.IsNullOrEmpty(_inviteKey) || !CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(Input.InviteKey.Trim()), Encoding.UTF8.GetBytes(_inviteKey)))
+        {
+            ModelState.AddModelError(string.Empty, "Invalid invite key.");
+            return Page();
+        }
 
         var region = Input.HomeRegion is "KHI" or "LHE" or "ISB" ? Input.HomeRegion : "KHI";
         var user = new AppUser
