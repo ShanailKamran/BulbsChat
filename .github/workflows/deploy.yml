@@ -7,11 +7,15 @@ on:
 
 concurrency:
   group: bulbschat-production-deploy
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   deploy:
     runs-on: [self-hosted, linux, x64, bulbschat-node2]
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+      NUGET_PACKAGES: /dev/shm/bulbschat-nuget
 
     steps:
       - name: Checkout main
@@ -20,12 +24,15 @@ jobs:
       - name: Verify .NET 10 SDK on Node 2
         run: dotnet --version
 
-      - name: Publish BulbsChat.Web (Release)
+      - name: Publish BulbsChat.Web (Release, low-IOPS RAM-backed restore)
         run: |
-          rm -rf ./publish-out
+          mkdir -p /dev/shm/bulbschat-nuget /dev/shm/bulbschat-publish
+          rm -rf /dev/shm/bulbschat-publish/*
           dotnet publish src/BulbsChat.Web/BulbsChat.Web.csproj \
             -c Release \
-            -o ./publish-out
+            -m:2 \
+            --disable-build-servers \
+            -o /dev/shm/bulbschat-publish
 
       - name: Apply idempotent SQL schema updates to Node 1 (192.168.100.100)
         env:
@@ -53,4 +60,4 @@ jobs:
       - name: Atomic Release Deploy + /health Verification (with Automatic Rollback)
         run: |
           RELEASE_ID="$(date -u +%Y%m%d%H%M%S)-${GITHUB_SHA::7}"
-          /opt/bulbschat/deploy-release.sh "$RELEASE_ID" "$PWD/publish-out"
+          /opt/bulbschat/deploy-release.sh "$RELEASE_ID" "/dev/shm/bulbschat-publish"
