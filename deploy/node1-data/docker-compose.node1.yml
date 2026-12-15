@@ -1,7 +1,7 @@
 # BulbsChat – Phase 5 Node 1 (aurora @ 192.168.100.100) Data Tier Stack
 # Two independent copies of data stored on TWO separate physical drives on Node 1:
-#   - Copy 1 (Primary): Docker managed volumes under /var/lib/docker (Drive 1)
-#   - Copy 2 (Streaming Standby Replica + WAL Archive + Backups): /mnt/data/bulbschat (Drive 2)
+#   - Copy 1 (Primary): Docker managed volumes under /var/lib/docker (Drive 1: /dev/sdb1)
+#   - Copy 2 (Streaming Standby Replica + WAL Archive + Backups): /srv/data/bulbschat (ext4 loopback on Drive 2: /dev/sdc1 /mnt/data/node1-data.img)
 #
 # Run on Node 1 (192.168.100.100):
 #   cp deploy/node1-data/.env.node1.example deploy/node1-data/.env.node1
@@ -41,8 +41,8 @@ services:
     volumes:
       # Drive 1 (/var/lib/docker/volumes) – Primary live database
       - bulbschat_pg_primary_data:/var/lib/postgresql/data
-      # Drive 2 (/mnt/data) – Continuous WAL archive copy on separate physical drive
-      - /mnt/data/bulbschat/wal_archive:/wal_archive
+      # Drive 2 (/dev/sdc1 via ext4 /srv/data) – Continuous WAL archive copy on separate physical drive
+      - /srv/data/bulbschat/wal_archive:/wal_archive
       - ./init-primary-hba.sh:/docker-entrypoint-initdb.d/00_allow_lan_repl.sh:ro
       - ../../db/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
       - ../../db/02_views.sql:/docker-entrypoint-initdb.d/02_views.sql:ro
@@ -78,8 +78,8 @@ services:
     ports:
       - "0.0.0.0:5433:5432"
     volumes:
-      # Drive 2 (/mnt/data) – Full live streaming standby copy on separate physical drive
-      - /mnt/data/bulbschat/pg_replica_data:/var/lib/postgresql/data
+      # Drive 2 (/dev/sdc1 via ext4 /srv/data) – Full live streaming standby copy on separate physical drive
+      - /srv/data/bulbschat/pg_replica_data:/var/lib/postgresql/data
       - ./init-replica-node1.sh:/init-replica-node1.sh:ro
     networks:
       - bulbschat-data-net
@@ -119,8 +119,8 @@ services:
     ports:
       - "0.0.0.0:27018:27017"
     volumes:
-      # Drive 2 (/mnt/data) – Secondary MongoDB replica on separate physical drive
-      - /mnt/data/bulbschat/mongo_replica_data:/data/db
+      # Drive 2 (/dev/sdc1 via ext4 /srv/data) – Secondary MongoDB replica on separate physical drive
+      - /srv/data/bulbschat/mongo_replica_data:/data/db
     networks:
       - bulbschat-data-net
 

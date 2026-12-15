@@ -6,7 +6,7 @@
 # =============================================================================
 set -euo pipefail
 
-BACKUP_ROOT="/mnt/data/bulbschat/backups"
+BACKUP_ROOT="/mnt/data/bulbschat-backups"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 TARGET_DIR="$BACKUP_ROOT/$STAMP"
 DB_USER="${POSTGRES_USER:-bulbschat_admin}"

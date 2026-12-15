@@ -10,19 +10,18 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 NODE1_DIR="$REPO_DIR/deploy/node1-data"
 
-echo "=== [1/5] Verifying separate drives (/var/lib/docker & /mnt/data) ==="
-df -h /var/lib/docker /mnt/data
+echo "=== [1/5] Verifying separate physical drives (/var/lib/docker on sdb1 & /srv/data on sdc1 /mnt/data/node1-data.img) ==="
+df -h /var/lib/docker /srv/data /mnt/data
 
-echo "=== [2/5] Creating Drive 2 directories under /mnt/data/bulbschat ==="
-sudo mkdir -p /mnt/data/bulbschat/pg_replica_data \
-              /mnt/data/bulbschat/wal_archive \
-              /mnt/data/bulbschat/mongo_replica_data \
-              /mnt/data/bulbschat/backups
+echo "=== [2/5] Creating Drive 2 directories under /srv/data/bulbschat and /mnt/data/bulbschat-backups ==="
+sudo mkdir -p /srv/data/bulbschat/pg_replica_data \
+              /srv/data/bulbschat/wal_archive \
+              /srv/data/bulbschat/mongo_replica_data \
+              /mnt/data/bulbschat-backups
 # PostgreSQL alpine container uid/gid is 70:70; MongoDB is 999:999
-sudo chown -R 70:70 /mnt/data/bulbschat/pg_replica_data /mnt/data/bulbschat/wal_archive
-sudo chmod 700 /mnt/data/bulbschat/pg_replica_data
-sudo chown -R 999:999 /mnt/data/bulbschat/mongo_replica_data
-sudo chown -R "$USER:$USER" /mnt/data/bulbschat/backups
+sudo chown -R 70:70 /srv/data/bulbschat/pg_replica_data /srv/data/bulbschat/wal_archive
+sudo chmod 700 /srv/data/bulbschat/pg_replica_data
+sudo chown -R 999:999 /srv/data/bulbschat/mongo_replica_data
 
 if [ ! -f "$NODE1_DIR/.env.node1" ]; then
   echo "ERROR: Create $NODE1_DIR/.env.node1 from .env.node1.example first!"
@@ -56,12 +55,12 @@ try {
 }
 '
 
-echo "=== [5/5] Installing Nightly Backup Cron Job (02:00 AM -> /mnt/data/bulbschat/backups) ==="
-CRON_LINE="0 2 * * * $NODE1_DIR/nightly-backup.sh >> /mnt/data/bulbschat/backups/backup.log 2>&1"
+echo "=== [5/5] Installing Nightly Backup Cron Job (02:00 AM -> /mnt/data/bulbschat-backups) ==="
+CRON_LINE="0 2 * * * $NODE1_DIR/nightly-backup.sh >> /mnt/data/bulbschat-backups/backup.log 2>&1"
 (crontab -l 2>/dev/null | grep -v "nightly-backup.sh" || true; echo "$CRON_LINE") | crontab -
 
-echo "=== Node 1 (aurora @ 192.168.100.100) Data Tier Ready! ==="
+echo "=== Node 1 (192.168.100.100) Data Tier Ready! ==="
 echo "  PostgreSQL Primary (Drive 1 /var/lib/docker) : 192.168.100.100:5432"
-echo "  PostgreSQL Replica (Drive 2 /mnt/data)       : 192.168.100.100:5433"
+echo "  PostgreSQL Replica (Drive 2 /srv/data)       : 192.168.100.100:5433"
 echo "  MongoDB Primary    (Drive 1 /var/lib/docker) : 192.168.100.100:27017"
-echo "  MongoDB Replica    (Drive 2 /mnt/data)       : 192.168.100.100:27018"
+echo "  MongoDB Replica    (Drive 2 /srv/data)       : 192.168.100.100:27018"
