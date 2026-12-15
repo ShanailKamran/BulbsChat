@@ -55,6 +55,8 @@ if (!string.IsNullOrEmpty(keysDir))
 
 builder.Services.AddScoped<ChatService>();
 builder.Services.AddHttpClient();
+builder.Services.AddSingleton<LlmTalkService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<LlmTalkService>());
 builder.Services.AddRateLimiter(o =>
 {
     o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;

@@ -2,6 +2,9 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Globalization;
+using System.Text.Json;
+using BulbsChat.Web.Services;
 using Microsoft.AspNetCore.DataProtection;
 
 namespace BulbsChat.Web.Endpoints;
@@ -41,6 +44,41 @@ public static class LlmEndpoints
             });
             return Results.Redirect("/llm/");
         }).RequireRateLimiting("llm-login").DisableAntiforgery();
+
+        // Model-to-model talks: newest first. Started/ended with `sudo bulbschat llm -s` / `-e` on node1.
+        llm.MapGet("/talks", (HttpContext http, IDataProtectionProvider dp, LlmTalkService talks) =>
+        {
+            if (!IsUnlocked(http, dp)) return Results.Unauthorized();
+            var list = Directory.Exists(talks.Dir)
+                ? Directory.GetFiles(talks.Dir, "*.jsonl").Select(Path.GetFileNameWithoutExtension).OfType<string>()
+                    .Where(id => LlmTalkService.IdPattern().IsMatch(id)).OrderDescending()
+                    .Select(id => new
+                    {
+                        id,
+                        startedAt = DateTime.ParseExact(id, "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture).ToString("dd MMM yyyy, HH:mm:ss"),
+                        active = id == talks.ActiveId
+                    }).ToList<object>()
+                : [];
+            return Results.Ok(list);
+        });
+
+        llm.MapGet("/talks/{id}", (string id, int? after, HttpContext http, IDataProtectionProvider dp, LlmTalkService talks) =>
+        {
+            if (!IsUnlocked(http, dp)) return Results.Unauthorized();
+            if (!LlmTalkService.IdPattern().IsMatch(id)) return Results.NotFound();
+            var from = Math.Max(0, after ?? 0);
+
+            if (talks.ReadActive(id, from) is { } live)
+                return Results.Ok(new { lines = live.Lines, next = live.Next, active = true });
+
+            var path = Path.Combine(talks.Dir, id + ".jsonl");
+            if (!File.Exists(path)) return Results.NotFound();
+            // shortcut: finished talks are read whole and only the last 500 lines are sent; page further back if needed.
+            var lines = File.ReadLines(path).Where(l => l.Length > 0 && !l.Contains("\"end\""))
+                .Select(l => JsonSerializer.Deserialize<LlmTalkService.TalkLine>(l)!).ToList();
+            var start = Math.Max(from, lines.Count - 500);
+            return Results.Ok(new { lines = lines.Skip(start), next = lines.Count, active = false });
+        });
 
         llm.MapPost("/chat", async (HttpContext http, LlmChatRequest req, IConfiguration cfg,
             IDataProtectionProvider dp, IHttpClientFactory clients, CancellationToken ct) =>
@@ -132,32 +170,108 @@ public static class LlmEndpoints
         """;
 
     private static string ChatPage(string model) => Head + $$"""
+        <style>
+          .llm-shell{flex:1;display:grid;grid-template-columns:260px 1fr;min-height:0}
+          .llm-tabs{background:var(--surface);border-right:1px solid var(--border);overflow-y:auto;padding:.5rem;display:flex;flex-direction:column;gap:.3rem}
+          .llm-tab{display:flex;justify-content:space-between;align-items:center;gap:.5rem;width:100%;padding:.55rem .65rem;border-radius:8px;border:none;background:transparent;color:var(--text);font:inherit;font-size:.88rem;text-align:left;cursor:pointer;min-height:40px}
+          .llm-tab:hover{background:var(--surface-2)}
+          .llm-tab.active{background:rgba(228,184,27,.14);font-weight:600}
+          .llm-tab .when{color:var(--muted);font-size:.75rem;white-space:nowrap;margin-left:auto}
+          .live-dot{width:8px;height:8px;border-radius:50%;background:var(--success);flex-shrink:0}
+          .llm-pane{display:flex;flex-direction:column;min-height:0}
+          .llm-msg.B .who{color:var(--accent)}
+          @media (max-width:768px){
+            .llm-shell{grid-template-columns:1fr;grid-template-rows:auto 1fr}
+            .llm-tabs{flex-direction:row;overflow-x:auto;border-right:none;border-bottom:1px solid var(--border)}
+            .llm-tab{width:auto;flex-shrink:0}
+          }
+        </style>
         <header class="llm-top"><strong>{{WebUtility.HtmlEncode(model)}}</strong>
           <button type="button" class="btn btn-sm btn-ghost" id="clearBtn">New chat</button></header>
-        <div class="llm-log" id="log" role="log" aria-live="polite"></div>
-        <form class="composer" id="form">
-          <textarea id="input" rows="1" placeholder="Message" aria-label="Message" required></textarea>
-          <button type="submit" class="btn btn-primary" id="send">Send</button>
-        </form>
+        <div class="llm-shell">
+          <nav class="llm-tabs" id="tabs" aria-label="Chats"></nav>
+          <section class="llm-pane">
+            <div class="llm-log" id="log" role="log" aria-live="polite"></div>
+            <form class="composer" id="form">
+              <textarea id="input" rows="1" placeholder="Message" aria-label="Message" required></textarea>
+              <button type="submit" class="btn btn-primary" id="send">Send</button>
+            </form>
+          </section>
+        </div>
         <script>
         (() => {
-          const log = document.getElementById('log'), form = document.getElementById('form'),
-                input = document.getElementById('input'), send = document.getElementById('send');
-          let history = [];
+          const $ = id => document.getElementById(id);
+          const log = $('log'), form = $('form'), input = $('input'), send = $('send'), tabsEl = $('tabs');
+          let history = [], myLog = [], current = 'mine', talks = [], next = 0, pollTimer = null, knownIds = new Set();
+
           const add = (who, text, cls) => {
             const d = document.createElement('div');
             d.className = 'llm-msg ' + (cls || '');
             const w = document.createElement('div'); w.className = 'who'; w.textContent = who;
             const t = document.createElement('div'); t.textContent = text;
-            d.append(w, t); log.append(d); log.scrollTop = log.scrollHeight; return t;
+            d.append(w, t);
+            const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+            log.append(d);
+            if (atBottom) log.scrollTop = log.scrollHeight;
+            return t;
           };
-          document.getElementById('clearBtn').onclick = () => { history = []; log.innerHTML = ''; };
+
+          function renderTabs() {
+            tabsEl.innerHTML = '';
+            const mk = (id, label, when, live) => {
+              const b = document.createElement('button');
+              b.type = 'button'; b.className = 'llm-tab' + (current === id ? ' active' : '');
+              if (live) { const dot = document.createElement('span'); dot.className = 'live-dot'; dot.title = 'Running'; b.append(dot); }
+              const l = document.createElement('span'); l.textContent = label; b.append(l);
+              if (when) { const w = document.createElement('span'); w.className = 'when'; w.textContent = when; b.append(w); }
+              b.onclick = () => select(id);
+              tabsEl.append(b);
+            };
+            mk('mine', 'My chat', '', false);
+            for (const t of talks) mk(t.id, 'LLM talk', t.startedAt, t.active);
+          }
+
+          async function refreshTalks() {
+            const res = await fetch('/llm/talks');
+            if (res.status === 401) { location.reload(); return; }
+            talks = await res.json();
+            const fresh = talks.find(t => t.active && !knownIds.has(t.id));
+            const first = knownIds.size === 0;
+            talks.forEach(t => knownIds.add(t.id));
+            if (fresh && !first) { select(fresh.id); return; }  // a new talk just started: open its tab
+            renderTabs();
+          }
+
+          async function pollTalk() {
+            if (current === 'mine') return;
+            const id = current;
+            const res = await fetch(`/llm/talks/${id}?after=${next}`);
+            if (!res.ok || id !== current) return;
+            const body = await res.json();
+            for (const l of body.lines) add(l.speaker === 'A' ? 'Model A' : 'Model B', l.content, l.speaker);
+            next = body.next;
+            clearTimeout(pollTimer);
+            if (body.active) pollTimer = setTimeout(pollTalk, 2000);
+          }
+
+          function select(id) {
+            current = id; next = 0; clearTimeout(pollTimer);
+            log.innerHTML = '';
+            form.hidden = id !== 'mine';
+            $('clearBtn').hidden = id !== 'mine';
+            if (id === 'mine') myLog.forEach(m => add(m.who, m.text, m.cls));
+            else pollTalk().then(() => { log.scrollTop = log.scrollHeight; });
+            renderTabs();
+          }
+
+          $('clearBtn').onclick = () => { history = []; myLog = []; log.innerHTML = ''; };
           input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } });
           form.addEventListener('submit', async e => {
             e.preventDefault();
             const text = input.value.trim(); if (!text) return;
             input.value = ''; send.disabled = true;
-            add('You', text, 'user'); history.push({ role: 'user', content: text });
+            add('You', text, 'user'); myLog.push({ who: 'You', text, cls: 'user' });
+            history.push({ role: 'user', content: text });
             const out = add('Model', '…');
             try {
               const res = await fetch('/llm/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -166,9 +280,14 @@ public static class LlmEndpoints
               const body = await res.json().catch(() => ({}));
               if (!res.ok) throw new Error(body.error || ('Error ' + res.status));
               out.textContent = body.reply; history.push({ role: 'assistant', content: body.reply });
-            } catch (err) { out.textContent = err.message; out.parentElement.classList.add('err'); history.pop(); }
+              myLog.push({ who: 'Model', text: body.reply });
+            } catch (err) { out.textContent = err.message; out.parentElement.classList.add('err'); history.pop(); myLog.pop(); }
             finally { send.disabled = false; input.focus(); }
           });
+
+          renderTabs();
+          refreshTalks();
+          setInterval(() => refreshTalks().catch(() => {}), 5000);
         })();
         </script></body></html>
         """;
