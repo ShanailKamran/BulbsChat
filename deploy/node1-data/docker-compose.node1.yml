@@ -1,0 +1,134 @@
+# BulbsChat – Phase 5 Node 1 (aurora @ 192.168.100.100) Data Tier Stack
+# Two independent copies of data stored on TWO separate physical drives on Node 1:
+#   - Copy 1 (Primary): Docker managed volumes under /var/lib/docker (Drive 1)
+#   - Copy 2 (Streaming Standby Replica + WAL Archive + Backups): /mnt/data/bulbschat (Drive 2)
+#
+# Run on Node 1 (192.168.100.100):
+#   cp deploy/node1-data/.env.node1.example deploy/node1-data/.env.node1
+#   # Edit strong passwords in .env.node1
+#   docker compose --env-file deploy/node1-data/.env.node1 -f deploy/node1-data/docker-compose.node1.yml up -d
+
+services:
+  # ============================================================================
+  # COPY 1 (DRIVE 1: /var/lib/docker) – PostgreSQL 17 Primary
+  # ============================================================================
+  bulbschat-pg-primary:
+    image: postgres:17-alpine
+    container_name: bulbschat-pg-primary
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-bulbschat}
+      POSTGRES_USER: ${POSTGRES_USER:-bulbschat_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.node1}
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - max_wal_senders=10
+      - -c
+      - max_replication_slots=10
+      - -c
+      - hot_standby=on
+      - -c
+      - wal_keep_size=512MB
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=test ! -f /wal_archive/%f && cp %p /wal_archive/%f
+    ports:
+      - "0.0.0.0:5432:5432"
+    volumes:
+      # Drive 1 (/var/lib/docker/volumes) – Primary live database
+      - bulbschat_pg_primary_data:/var/lib/postgresql/data
+      # Drive 2 (/mnt/data) – Continuous WAL archive copy on separate physical drive
+      - /mnt/data/bulbschat/wal_archive:/wal_archive
+      - ./init-primary-hba.sh:/docker-entrypoint-initdb.d/00_allow_lan_repl.sh:ro
+      - ../../db/01_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ../../db/02_views.sql:/docker-entrypoint-initdb.d/02_views.sql:ro
+      - ../../db/03_functions_procedures.sql:/docker-entrypoint-initdb.d/03_functions_procedures.sql:ro
+      - ../../db/04_triggers.sql:/docker-entrypoint-initdb.d/04_triggers.sql:ro
+      - ../../db/05_seed_sample.sql:/docker-entrypoint-initdb.d/05_seed_sample.sql:ro
+      - ../../db/07_identity_tables.sql:/docker-entrypoint-initdb.d/07_identity_tables.sql:ro
+      - ../../db:/workspace/db:ro
+    networks:
+      - bulbschat-data-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bulbschat_admin} -d ${POSTGRES_DB:-bulbschat}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  # ============================================================================
+  # COPY 2 (DRIVE 2: /mnt/data) – PostgreSQL 17 Hot-Standby Streaming Replica
+  # ============================================================================
+  bulbschat-pg-replica:
+    image: postgres:17-alpine
+    container_name: bulbschat-pg-replica
+    restart: unless-stopped
+    depends_on:
+      bulbschat-pg-primary:
+        condition: service_healthy
+    environment:
+      PRIMARY_HOST: bulbschat-pg-primary
+      POSTGRES_DB: ${POSTGRES_DB:-bulbschat}
+      POSTGRES_USER: ${POSTGRES_USER:-bulbschat_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.node1}
+    entrypoint: ["/bin/sh", "/init-replica-node1.sh"]
+    ports:
+      - "0.0.0.0:5433:5432"
+    volumes:
+      # Drive 2 (/mnt/data) – Full live streaming standby copy on separate physical drive
+      - /mnt/data/bulbschat/pg_replica_data:/var/lib/postgresql/data
+      - ./init-replica-node1.sh:/init-replica-node1.sh:ro
+    networks:
+      - bulbschat-data-net
+
+  # ============================================================================
+  # COPY 1 (DRIVE 1: /var/lib/docker) – MongoDB 8 Primary (Reactions & Attachments)
+  # ============================================================================
+  bulbschat-mongo-primary:
+    image: mongo:8
+    container_name: bulbschat-mongo-primary
+    restart: unless-stopped
+    command: ["mongod", "--replSet", "rsBulbs", "--bind_ip_all"]
+    ports:
+      - "0.0.0.0:27017:27017"
+    volumes:
+      # Drive 1 (/var/lib/docker/volumes) – Primary MongoDB data
+      - bulbschat_mongo_primary_data:/data/db
+    networks:
+      - bulbschat-data-net
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  # ============================================================================
+  # COPY 2 (DRIVE 2: /mnt/data) – MongoDB 8 Secondary Replica
+  # ============================================================================
+  bulbschat-mongo-replica:
+    image: mongo:8
+    container_name: bulbschat-mongo-replica
+    restart: unless-stopped
+    depends_on:
+      bulbschat-mongo-primary:
+        condition: service_healthy
+    command: ["mongod", "--replSet", "rsBulbs", "--bind_ip_all"]
+    ports:
+      - "0.0.0.0:27018:27017"
+    volumes:
+      # Drive 2 (/mnt/data) – Secondary MongoDB replica on separate physical drive
+      - /mnt/data/bulbschat/mongo_replica_data:/data/db
+    networks:
+      - bulbschat-data-net
+
+networks:
+  bulbschat-data-net:
+    name: bulbschat-data-net
+    driver: bridge
+
+volumes:
+  bulbschat_pg_primary_data:
+  bulbschat_mongo_primary_data:

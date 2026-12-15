@@ -1,0 +1,29 @@
+name: CI – Build & Test (.NET 10)
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Restore dependencies
+        run: dotnet restore BulbsChat.sln
+
+      - name: Build solution
+        run: dotnet build BulbsChat.sln --no-restore --configuration Release
+
+      - name: Run unit tests
+        run: dotnet test BulbsChat.sln --no-build --configuration Release --verbosity normal

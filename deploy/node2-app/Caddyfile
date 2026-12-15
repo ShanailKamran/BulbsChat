@@ -1,0 +1,26 @@
+# BulbsChat – Caddyfile for Node 2 (192.168.100.101)
+# - If using a public domain (e.g. bulbschat.yourdomain.com), replace the site
+#   address below with your domain and remove `tls internal` for automatic Let's Encrypt HTTPS.
+# - For LAN testing on Windows/Android/iPhone via IP, `tls internal` provides HTTPS
+#   and WebSocket (SignalR) proxying to Kestrel on 127.0.0.1:5080.
+
+{$BULBSCHAT_DOMAIN:192.168.100.101} {
+    tls internal
+
+    encode zstd gzip
+
+    # Reverse proxy HTTP + SignalR WebSockets to Kestrel
+    reverse_proxy 127.0.0.1:5080 {
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+        flush_interval -1
+    }
+
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+}

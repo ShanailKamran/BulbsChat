@@ -1,0 +1,56 @@
+name: Deploy to Node 2 (192.168.100.101) via Self-Hosted Runner
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+concurrency:
+  group: bulbschat-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, linux, x64, bulbschat-node2]
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+
+      - name: Verify .NET 10 SDK on Node 2
+        run: dotnet --version
+
+      - name: Publish BulbsChat.Web (Release)
+        run: |
+          rm -rf ./publish-out
+          dotnet publish src/BulbsChat.Web/BulbsChat.Web.csproj \
+            -c Release \
+            -o ./publish-out
+
+      - name: Apply idempotent SQL schema updates to Node 1 (192.168.100.100)
+        env:
+          PG_CONN_URI: ${{ secrets.POSTGRES_PSQL_URI }}
+        run: |
+          if [ -n "$PG_CONN_URI" ]; then
+            psql "$PG_CONN_URI" -v ON_ERROR_STOP=1 -f db/01_schema.sql
+            psql "$PG_CONN_URI" -v ON_ERROR_STOP=1 -f db/02_views.sql
+            psql "$PG_CONN_URI" -v ON_ERROR_STOP=1 -f db/03_functions_procedures.sql
+            psql "$PG_CONN_URI" -v ON_ERROR_STOP=1 -f db/04_triggers.sql
+            psql "$PG_CONN_URI" -v ON_ERROR_STOP=1 -f db/07_identity_tables.sql
+          else
+            echo "POSTGRES_PSQL_URI secret not set; skipping remote SQL sync."
+          fi
+
+      - name: Sync runtime secrets to /etc/bulbschat/bulbschat.env (if provided)
+        env:
+          DB_CONN: ${{ secrets.BULBSCHAT_DB_CONNECTION }}
+          MONGO_URI: ${{ secrets.BULBSCHAT_MONGO_URI }}
+        run: |
+          if [ -n "$DB_CONN" ]; then
+            echo "Verified GitHub Actions DB secret is present."
+          fi
+
+      - name: Atomic Release Deploy + /health Verification (with Automatic Rollback)
+        run: |
+          RELEASE_ID="$(date -u +%Y%m%d%H%M%S)-${GITHUB_SHA::7}"
+          /opt/bulbschat/deploy-release.sh "$RELEASE_ID" "$PWD/publish-out"

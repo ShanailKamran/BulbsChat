@@ -16,6 +16,8 @@ publish/
 .env
 .env.local
 .env.*.local
+.env.node1
+deploy/node1-data/.env.node1
 appsettings.Development.json
 appsettings.Production.json
 *.pfx
