@@ -101,22 +101,23 @@ fi
 
 echo "=== [6/6] Installing GitHub Actions Self-Hosted Runner (non-root user: bulbsrunner) ==="
 if [ -n "$RUNNER_TOKEN" ]; then
-  RUNNER_VER="2.323.0"
+  RUNNER_VER="$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest | grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"v[^"]+"' | head -n1 | sed -E 's/.*"v([^"]+)"/\1/')"
+  echo "Installing GitHub Actions Runner v${RUNNER_VER}..."
   sudo -u bulbsrunner bash -c "
     set -euo pipefail
+    rm -rf /home/bulbsrunner/actions-runner
     mkdir -p /home/bulbsrunner/actions-runner
     cd /home/bulbsrunner/actions-runner
-    if [ ! -f config.sh ]; then
-      curl -fsSL -o actions-runner.tar.gz https://github.com/actions/runner/releases/download/v${RUNNER_VER}/actions-runner-linux-x64-${RUNNER_VER}.tar.gz
-      tar xzf actions-runner.tar.gz
-      rm -f actions-runner.tar.gz
-    fi
+    curl -fsSL -o actions-runner.tar.gz https://github.com/actions/runner/releases/download/v${RUNNER_VER}/actions-runner-linux-x64-${RUNNER_VER}.tar.gz
+    tar xzf actions-runner.tar.gz
+    rm -f actions-runner.tar.gz
     ./config.sh --unattended --replace --url '${REPO_URL}' --token '${RUNNER_TOKEN}' --name 'bulbschat-node2' --labels 'self-hosted,linux,x64,bulbschat-node2'
   "
   cd /home/bulbsrunner/actions-runner
+  sudo ./svc.sh uninstall >/dev/null 2>&1 || true
   sudo ./svc.sh install bulbsrunner
   sudo ./svc.sh start
-  echo "Self-hosted runner installed and started as systemd service!"
+  echo "Self-hosted runner v${RUNNER_VER} installed and started as systemd service!"
 else
   echo "Skipped runner registration (pass --runner-token <TOKEN> to register automatically)."
 fi
