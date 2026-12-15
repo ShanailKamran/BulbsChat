@@ -10,7 +10,7 @@ Phases 1–4 build the app and cover Assignment 4 Parts 1–6. Phase 5 automates
 ## Phase 1 – Foundation and Database Design
 *Covers: Part 1 (Architecture), Part 2 (Relational)*
 
-- [ ] Create the GitHub repo (private) with `src/`, `db/`, `generator/`, `cluster/`, `tests/`, `docs/` folders and a README skeleton *(local folders, Git init & README ready; pending push to Taha's private GitHub repo)*
+- [x] Create the GitHub repo (private) with `src/`, `db/`, `generator/`, `cluster/`, `tests/`, `docs/` folders and a README skeleton *(https://github.com/ShanailKamran/BulbsChat — private, collaborator `AtLaEhEaM` invited)*
 - [x] Create the .NET 10 solution: `BulbsChat.Web` (Razor Pages), `BulbsChat.Data` (EF Core), `BulbsChat.Generator` (console)
 - [x] Write the workload table (8+ operations), ranked conflicts (3+) and weighted comparison of PostgreSQL+Citus, CockroachDB and MongoDB-only (one rejected)
 - [x] Assign CAP/BASE placement per domain (accounts, messages, receipts, reactions, presence)
