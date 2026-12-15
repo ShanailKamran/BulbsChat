@@ -72,6 +72,8 @@
         </div>
 
         <form class="composer" id="composerForm" autocomplete="off">
+            <button type="button" class="icon-btn" id="attachBtn" title="Share an image (max 2 MB)" aria-label="Share an image" disabled>📎</button>
+            <input type="file" id="attachInput" accept="image/png,image/jpeg,image/gif,image/webp" hidden />
             <input type="text" id="messageInput" placeholder="Message" maxlength="4000" required disabled aria-label="Message text" />
             <button type="submit" class="btn btn-primary" id="sendBtn" disabled>Send</button>
         </form>

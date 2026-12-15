@@ -185,6 +185,14 @@ CREATE TABLE IF NOT EXISTS attachments (
 CREATE INDEX IF NOT EXISTS idx_attachments_message_id
     ON attachments (message_id);
 
+-- "Delete for me": hides a message from one user's view only.
+CREATE TABLE IF NOT EXISTS message_hides (
+    user_id     UUID        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    message_id  UUID        NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    hidden_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, message_id)
+);
+
 -- -----------------------------------------------------------------------------
 -- 8. AUDIT LOG (Append-only forensic log populated by triggers & procedures)
 -- -----------------------------------------------------------------------------

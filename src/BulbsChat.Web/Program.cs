@@ -4,6 +4,7 @@ using BulbsChat.Web.Endpoints;
 using BulbsChat.Web.Hubs;
 using BulbsChat.Web.Services;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -45,6 +46,11 @@ builder.Services.AddAuthorization(o => o.DefaultPolicy =
     new AuthorizationPolicyBuilder(IdentityConstants.ApplicationScheme, IdentityConstants.BearerScheme)
         .RequireAuthenticatedUser()
         .Build());
+
+// Persist cookie/token keys so deploys and restarts don't sign everyone out.
+var keysDir = builder.Configuration["Storage:KeysDir"];
+if (!string.IsNullOrEmpty(keysDir))
+    builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(keysDir));
 
 builder.Services.AddScoped<ChatService>();
 builder.Services.AddRazorPages();
@@ -88,20 +94,27 @@ if (!app.Environment.IsDevelopment())
 app.UseStaticFiles();
 
 // Avatars live outside the release folder so they survive deploys.
-var avatarDir = builder.Configuration["Storage:AvatarDir"]
-    ?? Path.Combine(app.Environment.ContentRootPath, "App_Data", "avatars");
-Directory.CreateDirectory(avatarDir);
-app.UseStaticFiles(new StaticFileOptions
+string StorageDir(string key, string fallback)
 {
-    FileProvider = new PhysicalFileProvider(avatarDir),
-    RequestPath = "/avatars"
-});
+    var dir = builder.Configuration[key] ?? Path.Combine(app.Environment.ContentRootPath, "App_Data", fallback);
+    Directory.CreateDirectory(dir);
+    app.UseStaticFiles(new StaticFileOptions
+    {
+        FileProvider = new PhysicalFileProvider(dir),
+        RequestPath = "/" + fallback,
+        OnPrepareResponse = c => c.Context.Response.Headers.XContentTypeOptions = "nosniff"
+    });
+    return dir;
+}
+// shortcut: uploaded files are public to anyone with the random URL; add an auth check if that matters.
+var avatarDir = StorageDir("Storage:AvatarDir", "avatars");
+var uploadDir = StorageDir("Storage:UploadDir", "uploads");
 app.UseRouting();
 app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapRazorPages();
-app.MapChatApi(avatarDir);
+app.MapChatApi(avatarDir, uploadDir);
 app.MapHub<ChatHub>("/hubs/chat");
 app.MapHealthChecks("/health");
 

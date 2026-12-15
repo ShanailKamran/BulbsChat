@@ -13,6 +13,12 @@
     };
 
     const $ = (id) => document.getElementById(id);
+    const IMAGE_ONLY = '\u{1F4F7}'; // must match ChatApiEndpoints.ImageOnlyContent
+
+    // crypto.randomUUID only exists on HTTPS/localhost; plain http://LAN-IP needs this fallback.
+    const uuid = () => crypto.randomUUID?.() ??
+        ([1e7] + -1e3 + -4e3 + -8e3 + -1e11).replace(/[018]/g, c =>
+            (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16));
 
     const els = {
         sidebar: $('sidebar'),
@@ -37,6 +43,8 @@
         composerForm: $('composerForm'),
         messageInput: $('messageInput'),
         sendBtn: $('sendBtn'),
+        attachBtn: $('attachBtn'),
+        attachInput: $('attachInput'),
         testIdempotencyBtn: $('testIdempotencyBtn'),
         toast: $('toast'),
         newServerDialog: $('newServerDialog'),
@@ -121,6 +129,8 @@
     function upsertMessage(msg) {
         const idx = state.messages.findIndex(m => m.id === msg.id);
         if (idx >= 0) {
+            // edits come back without attachments; keep the ones we have
+            if (!msg.attachments?.length) msg.attachments = state.messages[idx].attachments;
             state.messages[idx] = msg;
         } else {
             state.messages.push(msg);
@@ -140,12 +150,14 @@
         els.messagesList.innerHTML = state.messages.map(m => {
             const isOwn = m.senderId === myId;
             const editedTag = m.editedAt ? '<span class="msg-edited">(edited)</span>' : '';
-            const actions = isOwn
-                ? `<div class="msg-actions">
-                       <button type="button" class="tiny-btn" data-edit="${m.id}">Edit</button>
-                       <button type="button" class="tiny-btn" data-delete="${m.id}">Delete</button>
-                   </div>`
-                : '';
+            const actions = `<div class="msg-actions">
+                       ${isOwn ? `<button type="button" class="tiny-btn" data-edit="${m.id}">Edit</button>` : ''}
+                       <button type="button" class="tiny-btn" data-hide="${m.id}">Delete for me</button>
+                       ${isOwn ? `<button type="button" class="tiny-btn danger" data-delete="${m.id}">Delete for everyone</button>` : ''}
+                   </div>`;
+            const images = (m.attachments || []).filter(a => a.contentType?.startsWith('image/')).map(a =>
+                `<a href="${escapeHtml(a.url)}" target="_blank" rel="noopener"><img class="msg-image" src="${escapeHtml(a.url)}" alt="${escapeHtml(a.fileName)}" loading="lazy"></a>`).join('');
+            const body = images && m.content === IMAGE_ONLY ? '' : `<div class="msg-body">${escapeHtml(m.content)}</div>`;
             return `<article class="msg-card ${isOwn ? 'own' : ''}" data-msg-id="${m.id}">
                 ${avatarHtml(m.senderId, m.senderDisplayName)}
                 <div class="msg-main">
@@ -153,7 +165,8 @@
                         <span class="msg-sender">${escapeHtml(m.senderDisplayName)}</span>
                         <span class="msg-time">${formatTime(m.clientSentAt)}${editedTag}</span>
                     </div>
-                    <div class="msg-body">${escapeHtml(m.content)}</div>
+                    ${body}
+                    ${images}
                     ${actions}
                 </div>
             </article>`;
@@ -266,6 +279,7 @@
         els.activeChannelTopic.textContent = ch.topic || `${ch.regionCode} region`;
         els.messageInput.disabled = false;
         els.sendBtn.disabled = false;
+        els.attachBtn.disabled = false;
         toggleSidebar(false);
         renderWorkspace();
 
@@ -448,6 +462,7 @@
             els.messagesList.innerHTML = '';
             els.messageInput.disabled = true;
             els.sendBtn.disabled = true;
+            els.attachBtn.disabled = true;
             await loadWorkspace(true);
         }
     }
@@ -460,7 +475,7 @@
 
         const payload = {
             channelId: state.activeChannel.id,
-            clientMessageId: crypto.randomUUID(),
+            clientMessageId: uuid(),
             content,
             replyToMessageId: null,
             clientSentAt: new Date().toISOString()
@@ -515,15 +530,27 @@
             els.editMessageDialog.showModal();
             return;
         }
+        const hideBtn = e.target.closest('[data-hide]');
+        if (hideBtn) {
+            try {
+                await api(`/api/messages/${hideBtn.dataset.hide}/hide`, { method: 'POST' });
+                state.messages = state.messages.filter(m => m.id !== hideBtn.dataset.hide);
+                renderMessages(false);
+            } catch (err) {
+                showToast(err.message);
+            }
+            return;
+        }
         const delBtn = e.target.closest('[data-delete]');
         if (delBtn) {
+            if (!confirm('Delete this message for everyone?')) return;
             try {
                 if (state.connection?.state === signalR.HubConnectionState.Connected) {
                     await state.connection.invoke('DeleteMessage', delBtn.dataset.delete);
                 } else {
                     await api(`/api/messages/${delBtn.dataset.delete}`, { method: 'DELETE' });
                 }
-                showToast('Message soft-deleted (logged to audit_log).');
+                showToast('Message deleted for everyone.');
             } catch (err) {
                 showToast(err.message);
             }
@@ -650,6 +677,30 @@
         els.searchInput.value = '';
         showSearch(false);
         await selectChannel(hit.dataset.jumpChannel);
+    });
+
+    els.attachBtn.addEventListener('click', () => els.attachInput.click());
+    els.attachInput.addEventListener('change', async () => {
+        const file = els.attachInput.files[0];
+        els.attachInput.value = '';
+        if (!file || !state.activeChannel) return;
+        if (file.size > 2 * 1024 * 1024) { showToast('Image must be 2 MB or smaller.'); return; }
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('caption', els.messageInput.value.trim());
+        els.attachBtn.disabled = true;
+        try {
+            const res = await fetch(`/api/channels/${state.activeChannel.id}/images`, { method: 'POST', body: fd });
+            const body = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(body.error || `Upload failed (${res.status})`);
+            els.messageInput.value = '';
+            upsertMessage(body.message);
+            renderMessages(true);
+        } catch (err) {
+            showToast(err.message);
+        } finally {
+            els.attachBtn.disabled = false;
+        }
     });
 
     els.avatarBtn.addEventListener('click', () => els.avatarInput.click());

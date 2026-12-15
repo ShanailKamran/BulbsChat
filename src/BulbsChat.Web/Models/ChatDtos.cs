@@ -60,7 +60,13 @@ public sealed record MessageDto(
     DateTimeOffset CreatedAt,
     DateTimeOffset? EditedAt,
     bool IsDeleted
-);
+)
+{
+    // Filled after the query (positional records can't take optional args inside EF projections).
+    public IReadOnlyList<AttachmentDto> Attachments { get; init; } = [];
+}
+
+public sealed record AttachmentDto(Guid Id, Guid MessageId, string Url, string FileName, string ContentType, long SizeBytes);
 
 public sealed record PagedMessagesDto(
     IReadOnlyList<MessageDto> Messages,

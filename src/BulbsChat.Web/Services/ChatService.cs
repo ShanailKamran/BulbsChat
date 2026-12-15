@@ -309,7 +309,8 @@ public sealed class ChatService
 
         IQueryable<Message> query = _db.Messages
             .AsNoTracking()
-            .Where(m => m.ChannelId == channelId && !m.IsDeleted);
+            .Where(m => m.ChannelId == channelId && !m.IsDeleted
+                && !_db.MessageHides.Any(h => h.UserId == userId && h.MessageId == m.Id));
 
         if (beforeSentAt.HasValue && beforeId.HasValue)
         {
@@ -349,6 +350,7 @@ public sealed class ChatService
 
         // Return oldest-to-newest for display so out-of-order timestamps render strictly sorted
         rows.Reverse();
+        rows = await WithAttachmentsAsync(rows, ct);
 
         var oldest = rows.FirstOrDefault();
         return new PagedMessagesDto(
@@ -484,6 +486,49 @@ public sealed class ChatService
         }
 
         return (msg.ChannelId, msg.Id);
+    }
+
+    public async Task<List<MessageDto>> WithAttachmentsAsync(List<MessageDto> rows, CancellationToken ct = default)
+    {
+        if (rows.Count == 0) return rows;
+        var ids = rows.Select(r => r.Id).ToList();
+        var byMessage = (await _db.Attachments.AsNoTracking()
+                .Where(a => ids.Contains(a.MessageId))
+                .OrderBy(a => a.CreatedAt)
+                .Select(a => new AttachmentDto(a.Id, a.MessageId, a.StorageUrl, a.FileName, a.ContentType, a.FileSizeBytes))
+                .ToListAsync(ct))
+            .ToLookup(a => a.MessageId);
+        return rows.Select(r => byMessage.Contains(r.Id) ? r with { Attachments = byMessage[r.Id].ToList() } : r).ToList();
+    }
+
+    public async Task<AttachmentDto> AddAttachmentAsync(
+        Guid userId, Guid messageId, string fileName, string contentType, long size, string url, string sha256,
+        CancellationToken ct = default)
+    {
+        var a = new Attachment
+        {
+            MessageId = messageId,
+            UploadedBy = userId,
+            FileName = fileName,
+            ContentType = contentType,
+            FileSizeBytes = size,
+            StorageUrl = url,
+            ChecksumSha256 = sha256
+        };
+        _db.Attachments.Add(a);
+        await _db.SaveChangesAsync(ct);
+        return new AttachmentDto(a.Id, a.MessageId, a.StorageUrl, a.FileName, a.ContentType, a.FileSizeBytes);
+    }
+
+    // "Delete for me": any message the user can see; nobody else is affected.
+    public async Task HideMessageForUserAsync(Guid userId, Guid messageId, CancellationToken ct = default)
+    {
+        var channelId = await _db.Messages.Where(m => m.Id == messageId).Select(m => (Guid?)m.ChannelId).FirstOrDefaultAsync(ct)
+            ?? throw new KeyNotFoundException("Message not found.");
+        if (!await UserCanAccessChannelAsync(userId, channelId, ct))
+            throw new UnauthorizedAccessException("No access to this channel.");
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"INSERT INTO message_hides (user_id, message_id) VALUES ({userId}, {messageId}) ON CONFLICT DO NOTHING", ct);
     }
 
     public async Task MarkChannelReadAsync(

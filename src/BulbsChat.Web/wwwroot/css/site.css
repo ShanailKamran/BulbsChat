@@ -351,7 +351,19 @@ a:hover { text-decoration: underline; }
 .msg-time { color: var(--muted); font-size: 0.75rem; }
 .msg-body { white-space: pre-wrap; word-break: break-word; font-size: 0.95rem; }
 .msg-edited { font-size: 0.72rem; color: var(--muted); margin-left: 0.35rem; }
-.msg-actions { display: flex; gap: 0.35rem; margin-top: 0.4rem; }
+.msg-actions { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.4rem; }
+.tiny-btn.danger { color: var(--hot); }
+.tiny-btn.danger:hover { color: var(--danger); }
+.msg-image {
+    display: block;
+    max-width: min(100%, 360px);
+    max-height: 320px;
+    margin-top: 0.35rem;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    object-fit: contain;
+    background: var(--surface-2);
+}
 
 .typing-indicator { min-height: 1.25rem; font-size: 0.8rem; color: var(--muted); padding: 0.2rem 0.25rem; }
 

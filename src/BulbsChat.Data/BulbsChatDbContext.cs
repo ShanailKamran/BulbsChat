@@ -18,6 +18,7 @@ public class BulbsChatDbContext : IdentityDbContext<AppUser, IdentityRole<Guid>,
     public DbSet<Message> Messages => Set<Message>();
     public DbSet<ReadReceipt> ReadReceipts => Set<ReadReceipt>();
     public DbSet<Attachment> Attachments => Set<Attachment>();
+    public DbSet<MessageHide> MessageHides => Set<MessageHide>();
     public DbSet<AuditLogEntry> AuditLogs => Set<AuditLogEntry>();
 
     protected override void OnModelCreating(ModelBuilder builder)
@@ -230,6 +231,15 @@ public class BulbsChatDbContext : IdentityDbContext<AppUser, IdentityRole<Guid>,
                 .WithMany()
                 .HasForeignKey(e => e.UploadedBy)
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<MessageHide>(entity =>
+        {
+            entity.ToTable("message_hides");
+            entity.HasKey(e => new { e.UserId, e.MessageId });
+            entity.Property(e => e.UserId).HasColumnName("user_id");
+            entity.Property(e => e.MessageId).HasColumnName("message_id");
+            entity.Property(e => e.HiddenAt).HasColumnName("hidden_at");
         });
 
         builder.Entity<AuditLogEntry>(entity =>
