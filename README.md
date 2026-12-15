@@ -70,6 +70,8 @@ curl -H "$H" -X POST $HOST/api/dms -H 'Content-Type: application/json' -d '{"tar
 curl -H "$H" "$HOST/api/channels/$CHANNEL/messages?limit=20"       # read latest messages (dedupe by id)
 curl -H "$H" -X POST $HOST/api/channels/$CHANNEL/messages -H 'Content-Type: application/json' -d '{"content":"hello"}'
 ```
+Private LLM page: `http://<node2-ip>:6969/llm` (404 through any hostname). Needs `Llm__Password`, `Llm__BaseUrl` (an Ollama server, e.g. `http://192.168.100.22:11434`) and `Llm__Model`; 5 password tries per minute per IP.
+
 Tokens last 8 hours; on a 401, log in again. Five wrong passwords lock the account for 5 minutes. Agent messages appear live in the web UI.
 
 ### Phase 3 – 630k+ Zipf Dataset, Query Tuning, Indexing, Isolation, Deadlock & Backup (~3 min)

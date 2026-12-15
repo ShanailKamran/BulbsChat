@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.FileProviders;
+using System.Threading.RateLimiting;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -53,6 +54,15 @@ if (!string.IsNullOrEmpty(keysDir))
     builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(keysDir));
 
 builder.Services.AddScoped<ChatService>();
+builder.Services.AddHttpClient();
+builder.Services.AddRateLimiter(o =>
+{
+    o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    // /llm password: 5 tries per minute per client IP
+    o.AddPolicy("llm-login", http => RateLimitPartition.GetFixedWindowLimiter(
+        http.Connection.RemoteIpAddress?.ToString() ?? "?",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 5, Window = TimeSpan.FromMinutes(1) }));
+});
 builder.Services.AddRazorPages();
 builder.Services.AddSignalR();
 builder.Services.AddHealthChecks();
@@ -112,9 +122,11 @@ var uploadDir = StorageDir("Storage:UploadDir", "uploads");
 app.UseRouting();
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 
 app.MapRazorPages();
 app.MapChatApi(avatarDir, uploadDir);
+app.MapLlm();
 app.MapHub<ChatHub>("/hubs/chat");
 app.MapHealthChecks("/health");
 
