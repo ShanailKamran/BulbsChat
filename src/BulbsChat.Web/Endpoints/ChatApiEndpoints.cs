@@ -27,7 +27,7 @@ public static class ChatApiEndpoints
             return Results.SignIn(principal, authenticationScheme: IdentityConstants.BearerScheme);
         });
 
-        var api = app.MapGroup("/api").RequireAuthorization();
+        var api = app.MapGroup("/api").RequireAuthorization("api");
 
         api.MapPost("/me/avatar", async (IFormFile file, ClaimsPrincipal user, UserManager<AppUser> users, ChatService chat, CancellationToken ct) =>
         {

@@ -43,10 +43,11 @@ builder.Services.ConfigureApplicationCookie(options =>
 // Agents (scripts/LLMs) log in at /api/agent/login and send "Authorization: Bearer <token>".
 builder.Services.AddAuthentication()
     .AddBearerToken(IdentityConstants.BearerScheme, o => o.BearerTokenExpiration = TimeSpan.FromHours(8));
-builder.Services.AddAuthorization(o => o.DefaultPolicy =
+// Only /api accepts bearer tokens; pages keep the cookie default so signed-out visitors get redirected to login.
+builder.Services.AddAuthorization(o => o.AddPolicy("api",
     new AuthorizationPolicyBuilder(IdentityConstants.ApplicationScheme, IdentityConstants.BearerScheme)
         .RequireAuthenticatedUser()
-        .Build());
+        .Build()));
 
 // Persist cookie/token keys so deploys and restarts don't sign everyone out.
 var keysDir = builder.Configuration["Storage:KeysDir"];
