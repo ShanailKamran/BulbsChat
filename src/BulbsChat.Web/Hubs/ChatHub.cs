@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Claims;
 using BulbsChat.Web.Models;
 using BulbsChat.Web.Services;
@@ -21,6 +22,31 @@ public sealed class ChatHub : Hub
     private Guid CurrentUserId =>
         Guid.Parse(Context.User?.FindFirstValue(ClaimTypes.NameIdentifier)
             ?? throw new HubException("Not authenticated."));
+
+    // Open connections per user (several tabs/devices count once).
+    // shortcut: in-memory, so it assumes one app instance; use a shared store if the app is ever scaled out.
+    private static readonly ConcurrentDictionary<Guid, int> Connections = new();
+
+    public static IReadOnlyList<Guid> OnlineUserIds =>
+        [.. Connections.Where(kv => kv.Value > 0).Select(kv => kv.Key), ChatBotService.BotUserId];
+
+    public override async Task OnConnectedAsync()
+    {
+        if (Connections.AddOrUpdate(CurrentUserId, 1, (_, n) => n + 1) == 1)
+            await Clients.All.SendAsync("PresenceChanged", new { UserId = CurrentUserId, Online = true });
+        await base.OnConnectedAsync();
+    }
+
+    public override async Task OnDisconnectedAsync(Exception? exception)
+    {
+        var id = CurrentUserId;
+        if (Connections.AddOrUpdate(id, 0, (_, n) => Math.Max(0, n - 1)) == 0)
+        {
+            Connections.TryRemove(new KeyValuePair<Guid, int>(id, 0));
+            await Clients.All.SendAsync("PresenceChanged", new { UserId = id, Online = false });
+        }
+        await base.OnDisconnectedAsync(exception);
+    }
 
     public async Task JoinChannel(Guid channelId)
     {

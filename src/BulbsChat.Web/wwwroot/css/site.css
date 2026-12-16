@@ -99,7 +99,8 @@ a:hover { text-decoration: underline; }
 /* Forms & Buttons */
 .auth-form, .modal-form { display: flex; flex-direction: column; gap: 0.9rem; margin-top: 1rem; }
 .field { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.9rem; }
-.field input, .field select, .field textarea {
+.field input, .field select, .field textarea,
+dialog input:not([type=checkbox]):not([type=file]), dialog select {
     width: 100%;
     padding: 0.65rem 0.75rem;
     border-radius: 8px;
@@ -109,7 +110,8 @@ a:hover { text-decoration: underline; }
     font: inherit;
     min-height: 44px;
 }
-.field input:focus, .field select:focus, .field textarea:focus {
+.field input:focus, .field select:focus, .field textarea:focus,
+dialog input:not([type=checkbox]):not([type=file]):focus, dialog select:focus {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
 }
@@ -543,3 +545,11 @@ dialog::backdrop {
     display: flex; align-items: center; justify-content: center;
     background: rgba(12, 14, 19, 0.8); border: 2px dashed var(--accent); color: var(--accent); font-weight: 700;
 }
+.presence { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 0.4rem; background: var(--no-data); vertical-align: middle; }
+.presence.on { background: var(--success); }
+dialog input[type=file] { color: var(--muted); font: inherit; font-size: 0.85rem; max-width: 100%; }
+dialog input[type=file]::file-selector-button {
+    margin-right: 0.6rem; padding: 0.4rem 0.75rem; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--border-hi); background: var(--surface-2); color: var(--text); font: inherit;
+}
+.inline-row input:not([type=file]), .inline-row select { width: auto; }

@@ -8,6 +8,7 @@
         nextBeforeId: null,
         replyTo: null,          // message being replied to
         users: new Map(),       // userName (lowercase) -> user, for @mentions
+        online: new Set(),      // user ids with the app open
         connection: null,
         typingTimer: null,
         avatars: new Map(),
@@ -314,8 +315,10 @@
             for (const dm of ws.directMessages) {
                 const active = state.activeChannel?.id === dm.id ? 'active' : '';
                 const badge = unreadPill(dm.unreadCount);
+                const other = state.users.get((dm.topic || '').replace(/^@/, '').toLowerCase());
+                const dot = other ? `<span class="presence ${state.online.has(other.id) ? 'on' : ''}" title="${state.online.has(other.id) ? 'Online' : 'Offline'}"></span>` : '';
                 html += `<button type="button" class="channel-item ${active}" data-channel-id="${dm.id}">
-                    <span>@ ${escapeHtml(dm.name)}</span>
+                    <span>${dot}@ ${escapeHtml(dm.name)}</span>
                     ${badge}
                 </button>`;
             }
@@ -435,7 +438,8 @@
     async function initSignalR() {
         const conn = new signalR.HubConnectionBuilder()
             .withUrl('/hubs/chat')
-            .withAutomaticReconnect()
+            // keep retrying forever (phones sleep, servers redeploy): 1s, 2s, 4s ... capped at 30s
+            .withAutomaticReconnect({ nextRetryDelayInMilliseconds: (ctx) => Math.min(30000, 1000 * 2 ** ctx.previousRetryCount) })
             .build();
 
         conn.on('MessageReceived', async (msg) => {
@@ -467,6 +471,11 @@
             }
         });
 
+        conn.on('PresenceChanged', ({ userId, online }) => {
+            if (online) state.online.add(userId); else state.online.delete(userId);
+            renderWorkspace();
+        });
+
         conn.on('ReactionsChanged', ({ channelId, messageId, reactions }) => {
             const msg = state.activeChannel?.id === channelId && state.messages.find(m => m.id === messageId);
             if (msg) { msg.reactions = reactions; renderMessages(false); }
@@ -492,6 +501,7 @@
         });
 
         conn.onreconnected(async () => {
+            state.online = new Set(await api('/api/presence').catch(() => []));
             els.connDot.className = 'brand-dot online';
             els.connStatus.textContent = 'Live';
             if (state.activeChannel) {
@@ -527,7 +537,7 @@
     $('openNewDmBtn').addEventListener('click', async () => {
         const users = await loadUsers();
         els.dmUserSelect.innerHTML = users.map(u =>
-            `<option value="${u.id}">${escapeHtml(u.displayName)} (@${escapeHtml(u.userName)} · ${u.homeRegion})</option>`
+            `<option value="${u.id}">${state.online.has(u.id) ? '● ' : ''}${escapeHtml(u.displayName)} (@${escapeHtml(u.userName)})</option>`
         ).join('');
         els.newDmDialog.showModal();
     });
@@ -646,6 +656,14 @@
     els.messagesWrap.addEventListener('scroll', () => { if (isNearBottom()) els.jumpBtn.hidden = true; }, { passive: true });
 
     document.addEventListener('visibilitychange', () => {
+        // a failed first connect never auto-retries; try again when the user comes back
+        if (!document.hidden && state.connection?.state === signalR.HubConnectionState.Disconnected) {
+            state.connection.start().then(() => {
+                els.connDot.className = 'brand-dot online';
+                els.connStatus.textContent = 'Live';
+                if (state.activeChannel) selectChannel(state.activeChannel.id);
+            }).catch(() => {});
+        }
         if (!document.hidden && state.activeChannel) {
             const last = state.messages.at(-1);
             markChannelRead(state.activeChannel.id, last?.id ?? null).then(updateTitle);
@@ -990,7 +1008,7 @@
             `<option value="${u.id}">${escapeHtml(u.displayName)} (@${escapeHtml(u.userName)})</option>`).join('');
         const me = state.workspace.currentUser.id;
         $('ssMembers').innerHTML = members.map(m => `<li>
-            <span>${escapeHtml(m.displayName)} <span class="muted">@${escapeHtml(m.userName)} · ${m.role}</span></span>
+            <span><span class="presence ${state.online.has(m.userId) ? 'on' : ''}"></span>${escapeHtml(m.displayName)} <span class="muted">@${escapeHtml(m.userName)} · ${m.role}</span></span>
             <span class="inline-row">
                 ${isOwner && m.role !== 'owner' ? `<button type="button" class="tiny-btn" data-set-role="${m.userId}" data-role="${m.role === 'admin' ? 'member' : 'admin'}">${m.role === 'admin' ? 'Remove admin' : 'Make admin'}</button>` : ''}
                 ${m.role !== 'owner' && m.userId !== me && (isOwner || m.role === 'member') ? `<button type="button" class="tiny-btn danger" data-kick="${m.userId}" data-name="${escapeHtml(m.displayName)}">Remove</button>` : ''}
@@ -1165,6 +1183,7 @@
     (async () => {
         try {
             await loadUsers().catch(() => {});
+            state.online = new Set(await api('/api/presence').catch(() => []));
             await loadWorkspace(true);
             await initSignalR();
         } catch (err) {

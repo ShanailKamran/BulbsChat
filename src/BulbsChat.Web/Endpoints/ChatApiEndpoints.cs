@@ -92,6 +92,8 @@ public static class ChatApiEndpoints
         api.MapGet("/workspace", async (ClaimsPrincipal user, ChatService chat, CancellationToken ct) =>
             Results.Ok(await chat.GetWorkspaceAsync(GetUserId(user), ct)));
 
+        api.MapGet("/presence", () => Results.Ok(ChatHub.OnlineUserIds));
+
         api.MapGet("/users", async (ClaimsPrincipal user, ChatService chat, CancellationToken ct) =>
             Results.Ok(await chat.ListActiveUsersAsync(GetUserId(user), ct)));
 

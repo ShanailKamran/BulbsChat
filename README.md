@@ -92,6 +92,13 @@ Outputs saved to `evidence/phase4/` (`01_citus_fragments.txt` through `06_mongod
 
 ---
 
+### Everyday chat features
+
+- Hover a message (or long-press on a phone) for React, Reply, Edit, Delete for me / for everyone.
+- Enter sends, Shift+Enter starts a new line, Up edits your last message, Esc cancels a reply.
+- Paste or drag an image into the chat to share it; links are clickable; `@username` highlights (and notifies, when the tab is in the background on HTTPS).
+- Green dot = online. Click your name in the bottom-left to set a display name and status.
+
 ### /chat bot
 
 Type `/chat <message>` in any channel or DM and **BulbsBot** answers there. Each person has their own memory per channel (the model sees at most 4 messages), so two people asking at once never mix. The model (Gemma 2 2B) runs on node2's GPU via `bulbschat-llm.socket` (llama.cpp, loads on first use, unloads after 10 idle minutes); the app reaches it at `Llm:AuroraUrl`. Banning BulbsBot in the admin panel turns `/chat` off. Model-to-model talks (`sudo bulbschat llm -s`) use the same model.
