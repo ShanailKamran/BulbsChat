@@ -1,6 +1,4 @@
-using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace BulbsChat.Web.Services;
@@ -12,7 +10,7 @@ public sealed partial class LlmTalkService(IConfiguration cfg, IHttpClientFactor
 {
     public sealed record TalkLine(string Speaker, string Content, DateTimeOffset At);
 
-    private const int HistoryTurns = 24;    // context each model sees; older turns drop off so it can run forever
+    private const int HistoryTurns = 10;    // context each model sees (fits aurora's 2048-token slot); older turns drop off so it can run forever
     private const int MemoryLines = 2000;   // lines kept in memory for live polling of the active talk
 
     private readonly object _gate = new();
@@ -146,46 +144,12 @@ public sealed partial class LlmTalkService(IConfiguration cfg, IHttpClientFactor
         List<TalkLine> recent;
         lock (_gate) recent = _lines.TakeLast(HistoryTurns).ToList();
 
-        var model = cfg[$"Llm:Model{speaker}"] ?? cfg["Llm:Model"];
         var other = speaker == "A" ? "B" : "A";
-        var messages = new JsonArray
-        {
-            new JsonObject
-            {
-                ["role"] = "system",
-                ["content"] = $"You are {speaker}, chatting casually with another AI called {other}. " +
-                              "Talk about whatever you like. Keep each reply under 80 words, be curious, " +
-                              "and change the topic when the conversation gets repetitive."
-            }
-        };
-        foreach (var l in recent)
-            messages.Add(new JsonObject { ["role"] = l.Speaker == speaker ? "assistant" : "user", ["content"] = l.Content });
-
-        var body = new JsonObject
-        {
-            ["model"] = model,
-            ["messages"] = messages,
-            ["stream"] = false,
-            ["options"] = new JsonObject { ["temperature"] = 0.9, ["repeat_penalty"] = 1.15, ["num_predict"] = 200 }
-        };
-
-        var client = clients.CreateClient();
-        client.Timeout = TimeSpan.FromMinutes(3);
-        try
-        {
-            using var res = await client.PostAsync($"{cfg["Llm:BaseUrl"]?.TrimEnd('/')}/api/chat",
-                new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"), ct);
-            if (!res.IsSuccessStatusCode) return null;
-            var text = JsonNode.Parse(await res.Content.ReadAsStringAsync(ct))?["message"]?["content"]?.ToString()?.Trim();
-            return string.IsNullOrEmpty(text) ? "…" : Regex.Replace(text, @"\n{3,}", "\n\n");
-        }
-        catch (HttpRequestException)
-        {
-            return null;
-        }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
-        {
-            return null; // request timeout
-        }
+        return await AuroraLlm.CompleteAsync(clients, cfg,
+            $"You are {speaker}, chatting casually with another AI called {other}. " +
+            "Talk about whatever you like. Keep each reply under 80 words, be curious, " +
+            "and change the topic when the conversation gets repetitive.",
+            recent.Select(l => (l.Speaker == speaker ? "assistant" : "user", l.Content)),
+            maxTokens: 200, temperature: 0.9, ct);
     }
 }

@@ -199,6 +199,8 @@
             const images = (m.attachments || []).filter(a => a.contentType?.startsWith('image/')).map(a =>
                 `<a href="${escapeHtml(a.url)}" target="_blank" rel="noopener"><img class="msg-image" src="${escapeHtml(a.url)}" alt="${escapeHtml(a.fileName)}" loading="lazy"></a>`).join('');
             const body = images && m.content === IMAGE_ONLY ? '' : `<div class="msg-body">${renderText(m.content)}</div>`;
+            const parent = m.replyToMessageId && state.messages.find(p => p.id === m.replyToMessageId);
+            const replyHint = parent ? `<div class="msg-reply">↪ ${escapeHtml(parent.senderDisplayName)}: ${escapeHtml(parent.content.slice(0, 80))}</div>` : '';
             const meta = cont ? '' : `<div class="msg-meta">
                         <span class="msg-sender">${escapeHtml(m.senderDisplayName)}</span>
                         <span class="msg-time">${formatTime(m.clientSentAt)}${editedTag}</span>
@@ -206,6 +208,7 @@
             return `<article class="msg-card ${isOwn ? 'own' : ''} ${cont ? 'cont' : ''}" data-msg-id="${m.id}" title="${cont ? formatTime(m.clientSentAt) : ''}">
                 ${cont ? '<span class="avatar-spacer"></span>' : avatarHtml(m.senderId, m.senderDisplayName)}
                 <div class="msg-main">
+                    ${replyHint}
                     ${meta}
                     ${body}
                     ${cont && m.editedAt ? editedTag : ''}

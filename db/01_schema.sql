@@ -224,6 +224,12 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 INSERT INTO app_settings (key, value) VALUES ('max_upload_mb', '2') ON CONFLICT DO NOTHING;
 
+-- BulbsBot answers "/chat ..." messages. password_hash '!' matches no password, so nobody can sign in as it.
+-- Keep the id in sync with ChatBotService.BotUserId; banning it in the admin panel turns /chat off.
+INSERT INTO users (id, user_name, normalized_user_name, email, normalized_email, password_hash, display_name)
+VALUES ('00000000-0000-0000-0000-0000000000b0', 'bulbsbot', 'BULBSBOT', 'bulbsbot@bulbschat.invalid', 'BULBSBOT@BULBSCHAT.INVALID', '!', 'BulbsBot')
+ON CONFLICT DO NOTHING;
+
 -- -----------------------------------------------------------------------------
 -- 8. AUDIT LOG (Append-only forensic log populated by triggers & procedures)
 -- -----------------------------------------------------------------------------

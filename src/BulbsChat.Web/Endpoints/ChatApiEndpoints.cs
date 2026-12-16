@@ -129,6 +129,7 @@ public static class ChatApiEndpoints
             SendMessageRequest req,
             ClaimsPrincipal user,
             ChatService chat,
+            ChatBotService bot,
             IHubContext<ChatHub> hub,
             CancellationToken ct) =>
         {
@@ -138,6 +139,7 @@ public static class ChatApiEndpoints
             {
                 await hub.Clients.Group(ChatHub.GroupName(channelId))
                     .SendAsync("MessageReceived", result.Message, ct);
+                bot.OnMessageSent(result.Message);
             }
             return Results.Ok(result);
         });

@@ -512,3 +512,4 @@ dialog::backdrop {
 .admin-list:empty::after { content: "None yet."; display: block; padding: 0.5rem 0.6rem; color: var(--muted); font-size: 0.85rem; }
 .inline-row { display: flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; }
 .inline-row input:not([type=file]), .inline-row select { flex: 1; min-width: 8rem; }
+.msg-reply { font-size: 0.78rem; color: var(--muted); margin-bottom: 0.2rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -10,10 +10,12 @@ namespace BulbsChat.Web.Hubs;
 public sealed class ChatHub : Hub
 {
     private readonly ChatService _chat;
+    private readonly ChatBotService _bot;
 
-    public ChatHub(ChatService chat)
+    public ChatHub(ChatService chat, ChatBotService bot)
     {
         _chat = chat;
+        _bot = bot;
     }
 
     private Guid CurrentUserId =>
@@ -41,6 +43,7 @@ public sealed class ChatHub : Hub
         {
             await Clients.Group(GroupName(request.ChannelId))
                 .SendAsync("MessageReceived", result.Message);
+            _bot.OnMessageSent(result.Message);
         }
 
         return result;

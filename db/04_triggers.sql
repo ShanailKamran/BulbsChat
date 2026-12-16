@@ -30,6 +30,11 @@ BEGIN
             USING ERRCODE = '42501';
     END IF;
 
+    -- BulbsBot replies wherever /chat was used (servers and DMs); the app checks the asker's access.
+    IF NEW.sender_id = '00000000-0000-0000-0000-0000000000b0'::uuid THEN
+        RETURN NEW;
+    END IF;
+
     SELECT id, server_id, channel_type, dm_user_a_id, dm_user_b_id
       INTO v_channel
       FROM channels
