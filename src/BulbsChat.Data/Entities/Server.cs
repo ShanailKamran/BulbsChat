@@ -9,6 +9,7 @@ public class Server
     public Guid OwnerId { get; set; }
     public string RegionCode { get; set; } = "KHI";
     public bool IsPublic { get; set; }
+    public string? IconUrl { get; set; }
     public int MaxMembers { get; set; } = 500;
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;

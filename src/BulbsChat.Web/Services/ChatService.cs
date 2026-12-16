@@ -68,7 +68,8 @@ public sealed class ChatService
                     c.RegionCode,
                     unreadMap.GetValueOrDefault(c.Id, 0),
                     c.LastMessageAt))
-                .ToList()
+                .ToList(),
+            m.Server.IconUrl
         )).ToList();
 
         var dmChannels = await _db.Channels
@@ -112,7 +113,10 @@ public sealed class ChatService
             new UserSummaryDto(user.Id, user.UserName ?? "", user.DisplayName, user.HomeRegion, user.StatusText, user.AvatarUrl),
             servers,
             dms,
-            discoverable);
+            discoverable,
+            user.IsGlobalAdmin,
+            await GetMaxUploadMbAsync(ct),
+            await ListEmojisAsync(joinedIds, ct));
     }
 
     private async Task<Dictionary<Guid, long>> GetUnreadCountsAsync(Guid userId, CancellationToken ct)
@@ -369,6 +373,9 @@ public sealed class ChatService
         if (string.IsNullOrWhiteSpace(content) || content.Length > 4000)
             throw new ArgumentException("Message content must be between 1 and 4000 characters.");
 
+        if (!await _db.Users.AnyAsync(u => u.Id == senderId && u.IsActive, ct))
+            throw new UnauthorizedAccessException("This account is banned.");
+
         var clientMsgId = req.ClientMessageId == Guid.Empty ? Guid.NewGuid() : req.ClientMessageId;
         var sentAt = req.ClientSentAt ?? DateTimeOffset.UtcNow;
 
@@ -474,7 +481,7 @@ public sealed class ChatService
         var msg = await _db.Messages.FirstOrDefaultAsync(m => m.Id == messageId, ct)
             ?? throw new KeyNotFoundException("Message not found.");
 
-        if (msg.SenderId != userId)
+        if (msg.SenderId != userId && !await CanModerateChannelAsync(userId, msg.ChannelId, ct))
             throw new UnauthorizedAccessException("You can only delete your own messages.");
 
         if (!msg.IsDeleted)
@@ -498,8 +505,155 @@ public sealed class ChatService
                 .Select(a => new AttachmentDto(a.Id, a.MessageId, a.StorageUrl, a.FileName, a.ContentType, a.FileSizeBytes))
                 .ToListAsync(ct))
             .ToLookup(a => a.MessageId);
-        return rows.Select(r => byMessage.Contains(r.Id) ? r with { Attachments = byMessage[r.Id].ToList() } : r).ToList();
+        var reactions = await GetReactionsAsync(ids, ct);
+        return rows.Select(r => r with
+        {
+            Attachments = byMessage.Contains(r.Id) ? byMessage[r.Id].ToList() : r.Attachments,
+            Reactions = reactions.GetValueOrDefault(r.Id, [])
+        }).ToList();
     }
+
+    // ---- permissions ----
+
+    public Task<bool> IsGlobalAdminAsync(Guid userId, CancellationToken ct = default) =>
+        _db.Users.AnyAsync(u => u.Id == userId && u.IsGlobalAdmin && u.IsActive, ct);
+
+    public Task<string?> GetServerRoleAsync(Guid userId, Guid serverId, CancellationToken ct = default) =>
+        _db.Memberships.Where(m => m.ServerId == serverId && m.UserId == userId).Select(m => m.Role).FirstOrDefaultAsync(ct);
+
+    // Server owner/admin, or a global admin.
+    public async Task<bool> CanManageServerAsync(Guid userId, Guid serverId, CancellationToken ct = default) =>
+        await GetServerRoleAsync(userId, serverId, ct) is "owner" or "admin" || await IsGlobalAdminAsync(userId, ct);
+
+    private async Task<bool> CanModerateChannelAsync(Guid userId, Guid channelId, CancellationToken ct)
+    {
+        var serverId = await _db.Channels.Where(c => c.Id == channelId).Select(c => c.ServerId).FirstOrDefaultAsync(ct);
+        return serverId is { } sid ? await CanManageServerAsync(userId, sid, ct) : await IsGlobalAdminAsync(userId, ct);
+    }
+
+    // ---- reactions ----
+
+    private sealed record ReactionRow(Guid MessageId, string Emoji, Guid UserId);
+
+    private async Task<Dictionary<Guid, IReadOnlyList<ReactionDto>>> GetReactionsAsync(List<Guid> messageIds, CancellationToken ct)
+    {
+        var rows = await _db.Database.SqlQuery<ReactionRow>($@"
+            SELECT message_id AS ""MessageId"", emoji AS ""Emoji"", user_id AS ""UserId""
+            FROM message_reactions WHERE message_id = ANY({messageIds.ToArray()}) ORDER BY created_at").ToListAsync(ct);
+        return rows.GroupBy(r => r.MessageId).ToDictionary(
+            g => g.Key,
+            g => (IReadOnlyList<ReactionDto>)g.GroupBy(r => r.Emoji).Select(e => new ReactionDto(e.Key, e.Select(x => x.UserId).ToList())).ToList());
+    }
+
+    public async Task<(Guid ChannelId, IReadOnlyList<ReactionDto> Reactions)> ToggleReactionAsync(
+        Guid userId, Guid messageId, string emoji, CancellationToken ct = default)
+    {
+        emoji = emoji?.Trim() ?? "";
+        var valid = emoji.StartsWith(':') ? System.Text.RegularExpressions.Regex.IsMatch(emoji, "^:[a-z0-9_]{2,32}:$")
+            : emoji.Length is > 0 and <= 16 && !emoji.Any(char.IsWhiteSpace) && !emoji.Any(char.IsAsciiLetterOrDigit);
+        if (!valid) throw new ArgumentException("Invalid emoji.");
+
+        var channelId = await _db.Messages.Where(m => m.Id == messageId && !m.IsDeleted).Select(m => (Guid?)m.ChannelId).FirstOrDefaultAsync(ct)
+            ?? throw new KeyNotFoundException("Message not found.");
+        if (!await UserCanAccessChannelAsync(userId, channelId, ct))
+            throw new UnauthorizedAccessException("No access to this channel.");
+
+        var removed = await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"DELETE FROM message_reactions WHERE message_id = {messageId} AND user_id = {userId} AND emoji = {emoji}", ct);
+        if (removed == 0)
+            await _db.Database.ExecuteSqlInterpolatedAsync(
+                $"INSERT INTO message_reactions (message_id, user_id, emoji) VALUES ({messageId}, {userId}, {emoji}) ON CONFLICT DO NOTHING", ct);
+
+        var all = await GetReactionsAsync([messageId], ct);
+        return (channelId, all.GetValueOrDefault(messageId, []));
+    }
+
+    // ---- members / roles (private servers are joined by being added here) ----
+
+    public Task<List<MemberDto>> ListMembersAsync(Guid serverId, CancellationToken ct = default) =>
+        _db.Memberships.AsNoTracking().Where(m => m.ServerId == serverId)
+            .OrderBy(m => m.User.DisplayName)
+            .Select(m => new MemberDto(m.UserId, m.User.DisplayName, m.User.UserName ?? "", m.Role))
+            .ToListAsync(ct);
+
+    public async Task AddMemberAsync(Guid serverId, Guid userId, CancellationToken ct = default)
+    {
+        if (!await _db.Users.AnyAsync(u => u.Id == userId && u.IsActive, ct))
+            throw new KeyNotFoundException("User not found.");
+        if (await _db.Memberships.AnyAsync(m => m.ServerId == serverId && m.UserId == userId, ct)) return;
+        _db.Memberships.Add(new Membership { ServerId = serverId, UserId = userId, Role = "member" });
+        await _db.SaveChangesAsync(ct);
+    }
+
+    public async Task SetMemberRoleAsync(Guid serverId, Guid userId, string role, CancellationToken ct = default)
+    {
+        if (role is not ("admin" or "member")) throw new ArgumentException("Role must be admin or member.");
+        var m = await _db.Memberships.FirstOrDefaultAsync(x => x.ServerId == serverId && x.UserId == userId, ct)
+            ?? throw new KeyNotFoundException("Not a member.");
+        if (m.Role == "owner") throw new InvalidOperationException("The owner's role can't be changed.");
+        m.Role = role;
+        await _db.SaveChangesAsync(ct);
+    }
+
+    public async Task SetServerIconAsync(Guid serverId, string url, CancellationToken ct = default) =>
+        await _db.Servers.Where(s => s.Id == serverId).ExecuteUpdateAsync(s => s.SetProperty(x => x.IconUrl, url), ct);
+
+    // ---- global admin ----
+
+    public Task<List<AdminUserDto>> ListAllUsersAsync(CancellationToken ct = default) =>
+        _db.Users.AsNoTracking().OrderBy(u => u.DisplayName)
+            .Select(u => new AdminUserDto(u.Id, u.UserName ?? "", u.DisplayName, u.IsActive, u.IsGlobalAdmin)).ToListAsync(ct);
+
+    public Task<List<AdminServerDto>> ListAllServersAsync(CancellationToken ct = default) =>
+        _db.Servers.AsNoTracking().OrderBy(s => s.Name)
+            .Select(s => new AdminServerDto(s.Id, s.Name, s.IsPublic, s.Memberships.Count)).ToListAsync(ct);
+
+    // Channels, messages, memberships, emojis cascade in the database.
+    public Task DeleteServerAsync(Guid serverId, CancellationToken ct = default) =>
+        _db.Servers.Where(s => s.Id == serverId).ExecuteDeleteAsync(ct);
+
+    public async Task<int> GetMaxUploadMbAsync(CancellationToken ct = default) =>
+        int.TryParse(await _db.Database.SqlQuery<string>($"SELECT value AS \"Value\" FROM app_settings WHERE key = 'max_upload_mb'").FirstOrDefaultAsync(ct), out var mb) ? mb : 2;
+
+    public async Task SetMaxUploadMbAsync(int mb, CancellationToken ct = default)
+    {
+        // shortcut: capped at 25 MB because Kestrel's default request limit is 30 MB; raise that limit to go higher.
+        if (mb is < 1 or > 25) throw new ArgumentException("Upload size must be 1 to 25 MB.");
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"INSERT INTO app_settings (key, value) VALUES ('max_upload_mb', {mb.ToString()}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", ct);
+    }
+
+    // ---- custom emojis ----
+
+    private async Task<List<EmojiDto>> ListEmojisAsync(IReadOnlyCollection<Guid> serverIds, CancellationToken ct) =>
+        await _db.Database.SqlQuery<EmojiDto>($@"
+            SELECT id AS ""Id"", server_id AS ""ServerId"", name AS ""Name"", url AS ""Url"" FROM custom_emojis
+            WHERE server_id IS NULL OR server_id = ANY({serverIds.ToArray()}) ORDER BY name").ToListAsync(ct);
+
+    public async Task<EmojiDto> AddEmojiAsync(Guid? serverId, string name, string url, Guid userId, CancellationToken ct = default)
+    {
+        name = name?.Trim().ToLowerInvariant() ?? "";
+        if (!System.Text.RegularExpressions.Regex.IsMatch(name, "^[a-z0-9_]{2,32}$"))
+            throw new ArgumentException("Emoji name: 2-32 lowercase letters, digits or _.");
+        var id = Guid.NewGuid();
+        try
+        {
+            await _db.Database.ExecuteSqlInterpolatedAsync(
+                $"INSERT INTO custom_emojis (id, server_id, name, url, created_by) VALUES ({id}, {serverId}, {name}, {url}, {userId})", ct);
+        }
+        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            throw new InvalidOperationException($"An emoji named :{name}: already exists here.");
+        }
+        return new EmojiDto(id, serverId, name, url);
+    }
+
+    public async Task<Guid?> GetEmojiServerAsync(Guid emojiId, CancellationToken ct = default) =>
+        (await _db.Database.SqlQuery<EmojiDto>($@"SELECT id AS ""Id"", server_id AS ""ServerId"", name AS ""Name"", url AS ""Url"" FROM custom_emojis WHERE id = {emojiId}")
+            .FirstOrDefaultAsync(ct) ?? throw new KeyNotFoundException("Emoji not found.")).ServerId;
+
+    public Task DeleteEmojiAsync(Guid emojiId, CancellationToken ct = default) =>
+        _db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM custom_emojis WHERE id = {emojiId}", ct);
 
     public async Task<AttachmentDto> AddAttachmentAsync(
         Guid userId, Guid messageId, string fileName, string contentType, long size, string url, string sha256,

@@ -9,6 +9,7 @@ public class AppUser : IdentityUser<Guid>
     public string? StatusText { get; set; }
     public string HomeRegion { get; set; } = "KHI";
     public bool IsActive { get; set; } = true;
+    public bool IsGlobalAdmin { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 

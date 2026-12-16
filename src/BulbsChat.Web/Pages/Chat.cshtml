@@ -40,6 +40,7 @@
                 <span class="user-name" id="currentUserName">…</span>
                 <span class="user-region" id="currentUserRegion">KHI</span>
             </div>
+            <button type="button" class="btn btn-sm btn-ghost" id="openAdminBtn" hidden>Admin</button>
             <form method="post" asp-page="/Account/Logout" class="inline-form">
                 <button type="submit" class="btn btn-sm btn-ghost">Sign Out</button>
             </form>
@@ -72,7 +73,7 @@
         </div>
 
         <form class="composer" id="composerForm" autocomplete="off">
-            <button type="button" class="icon-btn" id="attachBtn" title="Share an image (max 2 MB)" aria-label="Share an image" disabled>📎</button>
+            <button type="button" class="icon-btn" id="attachBtn" title="Share an image" aria-label="Share an image" disabled>📎</button>
             <input type="file" id="attachInput" accept="image/png,image/jpeg,image/gif,image/webp" hidden />
             <input type="text" id="messageInput" placeholder="Message" maxlength="4000" required disabled aria-label="Message text" />
             <button type="submit" class="btn btn-primary" id="sendBtn" disabled>Send</button>
@@ -168,6 +169,55 @@
             <button type="submit" class="btn btn-primary">Save Edit</button>
         </div>
     </form>
+</dialog>
+
+<dialog id="serverSettingsDialog" class="modal modal-wide" aria-labelledby="serverSettingsTitle">
+    <h1 id="serverSettingsTitle">Server settings</h1>
+    <div class="admin-section">
+        <h2>Icon</h2>
+        <div class="inline-row">
+            <img class="server-icon" id="ssIcon" alt="" hidden />
+            <input type="file" id="ssIconInput" accept="image/png,image/jpeg,image/gif,image/webp" aria-label="Server icon" />
+        </div>
+        <h2>Members</h2>
+        <form class="inline-row" id="ssAddMemberForm">
+            <select id="ssAddMemberSelect" aria-label="User to add"></select>
+            <button type="submit" class="btn btn-sm btn-primary">Add member</button>
+        </form>
+        <ul class="admin-list" id="ssMembers" style="margin-top:.5rem"></ul>
+        <h2>Emojis</h2>
+        <form class="inline-row" id="ssEmojiForm">
+            <input name="name" placeholder="emoji_name" pattern="[a-z0-9_]{2,32}" required aria-label="Emoji name" />
+            <input name="file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" required aria-label="Emoji image" />
+            <button type="submit" class="btn btn-sm btn-primary">Add</button>
+        </form>
+        <ul class="admin-list" id="ssEmojis" style="margin-top:.5rem"></ul>
+    </div>
+    <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>Close</button></div>
+</dialog>
+
+<dialog id="adminDialog" class="modal modal-wide" aria-labelledby="adminTitle">
+    <h1 id="adminTitle">Admin</h1>
+    <div class="admin-section">
+        <h2>App settings</h2>
+        <form class="inline-row" id="adminSettingsForm">
+            <label for="adminMaxUpload">Max upload size (MB)</label>
+            <input id="adminMaxUpload" type="number" min="1" max="25" required style="max-width:6rem" />
+            <button type="submit" class="btn btn-sm btn-primary">Save</button>
+        </form>
+        <h2>Users</h2>
+        <ul class="admin-list" id="adminUsers"></ul>
+        <h2>Servers</h2>
+        <ul class="admin-list" id="adminServers"></ul>
+        <h2>Global emojis</h2>
+        <form class="inline-row" id="adminEmojiForm">
+            <input name="name" placeholder="emoji_name" pattern="[a-z0-9_]{2,32}" required aria-label="Emoji name" />
+            <input name="file" type="file" accept="image/png,image/jpeg,image/gif,image/webp" required aria-label="Emoji image" />
+            <button type="submit" class="btn btn-sm btn-primary">Add</button>
+        </form>
+        <ul class="admin-list" id="adminEmojis" style="margin-top:.5rem"></ul>
+    </div>
+    <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>Close</button></div>
 </dialog>
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

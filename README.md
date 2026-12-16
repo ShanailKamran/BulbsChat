@@ -92,6 +92,12 @@ Outputs saved to `evidence/phase4/` (`01_citus_fragments.txt` through `06_mongod
 
 ---
 
+### Roles
+
+- **Private servers:** nobody can join on their own. The owner or an admin adds people from the server's ⚙ settings (*Add member*).
+- **Server admins** (made by the owner in ⚙ settings): delete anyone's message in that server, add members, set the icon, add server emojis.
+- **Global admins** (`users.is_global_admin`, set in SQL): the *Admin* button lets them ban/unban accounts, delete servers, set the max upload size, and add global emojis. Custom emojis are typed as `:name:`.
+
 ## Connecting to Taha's Private GitHub Repo (Contributor Onboarding)
 
 Because the private GitHub repository and Debian deployment server belong to **Taha Aleem**, **Shanail Kamran** pushes work from this machine as a collaborator:

@@ -28,7 +28,8 @@ public sealed record ServerSummaryDto(
     string RegionCode,
     bool IsPublic,
     string MyRole,
-    IReadOnlyList<ChannelSummaryDto> Channels
+    IReadOnlyList<ChannelSummaryDto> Channels,
+    string? IconUrl = null
 );
 
 public sealed record PublicServerDto(
@@ -44,7 +45,10 @@ public sealed record WorkspaceDto(
     UserSummaryDto CurrentUser,
     IReadOnlyList<ServerSummaryDto> Servers,
     IReadOnlyList<ChannelSummaryDto> DirectMessages,
-    IReadOnlyList<PublicServerDto> DiscoverableServers
+    IReadOnlyList<PublicServerDto> DiscoverableServers,
+    bool IsGlobalAdmin = false,
+    int MaxUploadMb = 2,
+    IReadOnlyList<EmojiDto>? Emojis = null
 );
 
 public sealed record MessageDto(
@@ -64,7 +68,19 @@ public sealed record MessageDto(
 {
     // Filled after the query (positional records can't take optional args inside EF projections).
     public IReadOnlyList<AttachmentDto> Attachments { get; init; } = [];
+    public IReadOnlyList<ReactionDto> Reactions { get; init; } = [];
 }
+
+public sealed record ReactionDto(string Emoji, IReadOnlyList<Guid> UserIds);
+public sealed record EmojiDto(Guid Id, Guid? ServerId, string Name, string Url);
+public sealed record MemberDto(Guid UserId, string DisplayName, string UserName, string Role);
+public sealed record AdminUserDto(Guid Id, string UserName, string DisplayName, bool IsActive, bool IsGlobalAdmin);
+public sealed record AdminServerDto(Guid Id, string Name, bool IsPublic, int MemberCount);
+public sealed record ReactRequest(string Emoji);
+public sealed record AddMemberRequest(Guid UserId);
+public sealed record SetRoleRequest(string Role);
+public sealed record BanRequest(bool Banned);
+public sealed record SettingsDto(int MaxUploadMb);
 
 public sealed record AttachmentDto(Guid Id, Guid MessageId, string Url, string FileName, string ContentType, long SizeBytes);
 

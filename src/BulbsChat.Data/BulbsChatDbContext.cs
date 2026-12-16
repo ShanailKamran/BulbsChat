@@ -48,6 +48,7 @@ public class BulbsChatDbContext : IdentityDbContext<AppUser, IdentityRole<Guid>,
             entity.Property(e => e.StatusText).HasColumnName("status_text").HasMaxLength(160);
             entity.Property(e => e.HomeRegion).HasColumnName("home_region").HasMaxLength(20).HasDefaultValue("KHI").IsRequired();
             entity.Property(e => e.IsActive).HasColumnName("is_active").HasDefaultValue(true);
+            entity.Property(e => e.IsGlobalAdmin).HasColumnName("is_global_admin");
             entity.Property(e => e.CreatedAt).HasColumnName("created_at");
             entity.Property(e => e.UpdatedAt).HasColumnName("updated_at");
         });
@@ -70,6 +71,7 @@ public class BulbsChatDbContext : IdentityDbContext<AppUser, IdentityRole<Guid>,
             entity.Property(e => e.OwnerId).HasColumnName("owner_id");
             entity.Property(e => e.RegionCode).HasColumnName("region_code").HasMaxLength(20).HasDefaultValue("KHI").IsRequired();
             entity.Property(e => e.IsPublic).HasColumnName("is_public");
+            entity.Property(e => e.IconUrl).HasColumnName("icon_url");
             entity.Property(e => e.MaxMembers).HasColumnName("max_members").HasDefaultValue(500);
             entity.Property(e => e.CreatedAt).HasColumnName("created_at");
             entity.Property(e => e.UpdatedAt).HasColumnName("updated_at");

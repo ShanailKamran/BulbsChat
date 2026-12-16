@@ -53,6 +53,8 @@ var keysDir = builder.Configuration["Storage:KeysDir"];
 if (!string.IsNullOrEmpty(keysDir))
     builder.Services.AddDataProtection().PersistKeysToFileSystem(new DirectoryInfo(keysDir));
 
+// Bans take effect within a minute instead of the default 30.
+builder.Services.Configure<SecurityStampValidatorOptions>(o => o.ValidationInterval = TimeSpan.FromMinutes(1));
 builder.Services.AddScoped<ChatService>();
 builder.Services.AddHttpClient();
 builder.Services.AddSingleton<LlmTalkService>();

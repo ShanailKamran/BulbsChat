@@ -9,8 +9,12 @@
         lastSentPayload: null,
         connection: null,
         typingTimer: null,
-        avatars: new Map()
+        avatars: new Map(),
+        emojis: new Map(),      // name -> url (global + my servers)
+        pickerFor: null         // message id whose reaction picker is open
     };
+    const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥', '🎉', '👀'];
+    const GROUP_GAP_MS = 5 * 60 * 1000;
 
     const $ = (id) => document.getElementById(id);
     const IMAGE_ONLY = '\u{1F4F7}'; // must match ChatApiEndpoints.ImageOnlyContent
@@ -111,6 +115,31 @@
         return users;
     }
 
+    // Escaped text with :custom_emoji: names turned into images.
+    function renderText(str) {
+        return escapeHtml(str).replace(/:([a-z0-9_]{2,32}):/g, (m, name) => {
+            const url = state.emojis.get(name);
+            return url ? `<img class="emoji" src="${escapeHtml(url)}" alt=":${name}:" title=":${name}:">` : m;
+        });
+    }
+
+    function serverOfChannel(channelId) {
+        return state.workspace?.servers.find(s => s.channels.some(c => c.id === channelId)) || null;
+    }
+
+    function canManage(server) {
+        return state.workspace?.isGlobalAdmin || server?.myRole === 'owner' || server?.myRole === 'admin';
+    }
+
+    const maxUploadBytes = () => (state.workspace?.maxUploadMb || 2) * 1024 * 1024;
+
+    async function upload(url, fd) {
+        const res = await fetch(url, { method: 'POST', body: fd });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || `Upload failed (${res.status})`);
+        return body;
+    }
+
     function formatTime(iso) {
         if (!iso) return '';
         const d = new Date(iso);
@@ -129,8 +158,9 @@
     function upsertMessage(msg) {
         const idx = state.messages.findIndex(m => m.id === msg.id);
         if (idx >= 0) {
-            // edits come back without attachments; keep the ones we have
+            // edits come back without attachments/reactions; keep the ones we have
             if (!msg.attachments?.length) msg.attachments = state.messages[idx].attachments;
+            if (!msg.reactions?.length) msg.reactions = state.messages[idx].reactions;
             state.messages[idx] = msg;
         } else {
             state.messages.push(msg);
@@ -147,28 +177,43 @@
             return;
         }
 
-        els.messagesList.innerHTML = state.messages.map(m => {
+        const canMod = canManage(serverOfChannel(state.activeChannel?.id)) || state.workspace?.isGlobalAdmin;
+        els.messagesList.innerHTML = state.messages.map((m, i) => {
             const isOwn = m.senderId === myId;
+            const prev = state.messages[i - 1];
+            const cont = prev && prev.senderId === m.senderId &&
+                new Date(m.clientSentAt) - new Date(prev.clientSentAt) < GROUP_GAP_MS;
             const editedTag = m.editedAt ? '<span class="msg-edited">(edited)</span>' : '';
             const actions = `<div class="msg-actions">
+                       <button type="button" class="tiny-btn" data-react-open="${m.id}" title="React" aria-label="React">😀</button>
                        ${isOwn ? `<button type="button" class="tiny-btn" data-edit="${m.id}">Edit</button>` : ''}
                        <button type="button" class="tiny-btn" data-hide="${m.id}">Delete for me</button>
-                       ${isOwn ? `<button type="button" class="tiny-btn danger" data-delete="${m.id}">Delete for everyone</button>` : ''}
+                       ${isOwn || canMod ? `<button type="button" class="tiny-btn danger" data-delete="${m.id}">Delete for everyone</button>` : ''}
                    </div>`;
+            const picker = state.pickerFor === m.id ? `<div class="react-picker" role="menu">
+                       ${QUICK_REACTIONS.map(e => `<button type="button" data-react="${e}" data-msg="${m.id}">${e}</button>`).join('')}
+                       ${[...state.emojis].map(([n, u]) => `<button type="button" data-react=":${n}:" data-msg="${m.id}" title=":${n}:"><img class="emoji" src="${escapeHtml(u)}" alt=":${n}:"></button>`).join('')}
+                   </div>` : '';
+            const reactions = (m.reactions || []).length ? `<div class="reactions">${m.reactions.map(r =>
+                `<button type="button" class="reaction ${r.userIds.includes(myId) ? 'mine' : ''}" data-react="${escapeHtml(r.emoji)}" data-msg="${m.id}">${renderText(r.emoji)} ${r.userIds.length}</button>`).join('')}</div>` : '';
             const images = (m.attachments || []).filter(a => a.contentType?.startsWith('image/')).map(a =>
                 `<a href="${escapeHtml(a.url)}" target="_blank" rel="noopener"><img class="msg-image" src="${escapeHtml(a.url)}" alt="${escapeHtml(a.fileName)}" loading="lazy"></a>`).join('');
-            const body = images && m.content === IMAGE_ONLY ? '' : `<div class="msg-body">${escapeHtml(m.content)}</div>`;
-            return `<article class="msg-card ${isOwn ? 'own' : ''}" data-msg-id="${m.id}">
-                ${avatarHtml(m.senderId, m.senderDisplayName)}
-                <div class="msg-main">
-                    <div class="msg-meta">
+            const body = images && m.content === IMAGE_ONLY ? '' : `<div class="msg-body">${renderText(m.content)}</div>`;
+            const meta = cont ? '' : `<div class="msg-meta">
                         <span class="msg-sender">${escapeHtml(m.senderDisplayName)}</span>
                         <span class="msg-time">${formatTime(m.clientSentAt)}${editedTag}</span>
-                    </div>
+                    </div>`;
+            return `<article class="msg-card ${isOwn ? 'own' : ''} ${cont ? 'cont' : ''}" data-msg-id="${m.id}" title="${cont ? formatTime(m.clientSentAt) : ''}">
+                ${cont ? '<span class="avatar-spacer"></span>' : avatarHtml(m.senderId, m.senderDisplayName)}
+                <div class="msg-main">
+                    ${meta}
                     ${body}
+                    ${cont && m.editedAt ? editedTag : ''}
                     ${images}
-                    ${actions}
+                    ${reactions}
                 </div>
+                ${actions}
+                ${picker}
             </article>`;
         }).join('');
 
@@ -186,6 +231,8 @@
         els.myAvatar.outerHTML = avatarHtml(ws.currentUser.id, ws.currentUser.displayName).replace('class="avatar"', 'class="avatar" id="myAvatar"');
         els.myAvatar = $('myAvatar');
         els.currentUserRegion.textContent = `@${ws.currentUser.userName} · ${ws.currentUser.homeRegion}`;
+        state.emojis = new Map((ws.emojis || []).map(e => [e.name, e.url]));
+        $('openAdminBtn').hidden = !ws.isGlobalAdmin;
 
         let html = '';
         for (const srv of ws.servers) {
@@ -194,8 +241,9 @@
                 : '';
             html += `<div class="section-group">
                 <div class="section-header">
-                    <span>${escapeHtml(srv.name)} (${srv.regionCode})</span>
+                    <span>${srv.iconUrl ? `<img class="server-icon" src="${escapeHtml(srv.iconUrl)}" alt="">` : ''}${escapeHtml(srv.name)} (${srv.regionCode})</span>
                     <div class="section-controls">
+                        ${canManage(srv) ? `<button type="button" class="tiny-btn" data-server-settings="${srv.id}" title="Server settings" aria-label="Server settings">⚙</button>` : ''}
                         <button type="button" class="tiny-btn" data-new-channel="${srv.id}" title="New channel">+</button>
                         ${leaveBtn}
                     </div>
@@ -368,6 +416,11 @@
             }
         });
 
+        conn.on('ReactionsChanged', ({ channelId, messageId, reactions }) => {
+            const msg = state.activeChannel?.id === channelId && state.messages.find(m => m.id === messageId);
+            if (msg) { msg.reactions = reactions; renderMessages(false); }
+        });
+
         conn.on('MessageDeleted', ({ channelId, messageId }) => {
             if (state.activeChannel?.id === channelId) {
                 state.messages = state.messages.filter(m => m.id !== messageId);
@@ -451,6 +504,11 @@
             await loadWorkspace(false);
             return;
         }
+        const settingsBtn = e.target.closest('[data-server-settings]');
+        if (settingsBtn) {
+            await openServerSettings(settingsBtn.dataset.serverSettings);
+            return;
+        }
         const leaveBtn = e.target.closest('[data-leave-server]');
         if (leaveBtn) {
             if (!confirm('Leave this server?')) return;
@@ -521,6 +579,25 @@
     });
 
     els.messagesList.addEventListener('click', async (e) => {
+        const openPicker = e.target.closest('[data-react-open]');
+        if (openPicker) {
+            state.pickerFor = state.pickerFor === openPicker.dataset.reactOpen ? null : openPicker.dataset.reactOpen;
+            renderMessages(false);
+            return;
+        }
+        const reactBtn = e.target.closest('[data-react]');
+        if (reactBtn) {
+            state.pickerFor = null;
+            try {
+                const reactions = await api(`/api/messages/${reactBtn.dataset.msg}/reactions`, {
+                    method: 'POST', body: JSON.stringify({ emoji: reactBtn.dataset.react })
+                });
+                const msg = state.messages.find(m => m.id === reactBtn.dataset.msg);
+                if (msg) msg.reactions = reactions;
+            } catch (err) { showToast(err.message); }
+            renderMessages(false);
+            return;
+        }
         const editBtn = e.target.closest('[data-edit]');
         if (editBtn) {
             const msg = state.messages.find(m => m.id === editBtn.dataset.edit);
@@ -554,6 +631,26 @@
             } catch (err) {
                 showToast(err.message);
             }
+        }
+    });
+
+    // Touch: long-press a message to show its actions; tapping elsewhere hides them.
+    let pressTimer = null;
+    const clearActions = (except) => els.messagesList.querySelectorAll('.show-actions').forEach(c => c !== except && c.classList.remove('show-actions'));
+    els.messagesList.addEventListener('touchstart', (e) => {
+        const card = e.target.closest('.msg-card');
+        if (!card || e.target.closest('.msg-actions, .react-picker, .reaction')) return;
+        pressTimer = setTimeout(() => {
+            clearActions(card);
+            card.classList.add('show-actions');
+            navigator.vibrate?.(15);
+        }, 450);
+    }, { passive: true });
+    ['touchend', 'touchmove', 'touchcancel'].forEach(t => els.messagesList.addEventListener(t, () => clearTimeout(pressTimer), { passive: true }));
+    document.addEventListener('click', (e) => {
+        if (!e.target.closest('.msg-actions, .react-picker')) {
+            clearActions(null);
+            if (state.pickerFor && !e.target.closest('.msg-card')) { state.pickerFor = null; renderMessages(false); }
         }
     });
 
@@ -684,7 +781,7 @@
         const file = els.attachInput.files[0];
         els.attachInput.value = '';
         if (!file || !state.activeChannel) return;
-        if (file.size > 2 * 1024 * 1024) { showToast('Image must be 2 MB or smaller.'); return; }
+        if (file.size > maxUploadBytes()) { showToast(`Image must be ${state.workspace.maxUploadMb} MB or smaller.`); return; }
         const fd = new FormData();
         fd.append('file', file);
         fd.append('caption', els.messageInput.value.trim());
@@ -708,7 +805,7 @@
         const file = els.avatarInput.files[0];
         els.avatarInput.value = '';
         if (!file) return;
-        if (file.size > 2 * 1024 * 1024) { showToast('Image must be 2 MB or smaller.'); return; }
+        if (file.size > maxUploadBytes()) { showToast(`Image must be ${state.workspace.maxUploadMb} MB or smaller.`); return; }
         const fd = new FormData();
         fd.append('file', file);
         try {
@@ -724,6 +821,139 @@
             showToast(err.message);
         }
     });
+
+    // ---- Server settings (owner/admins) ----
+    let ssServerId = null;
+
+    async function openServerSettings(serverId) {
+        ssServerId = serverId;
+        const srv = state.workspace.servers.find(s => s.id === serverId);
+        $('serverSettingsTitle').textContent = `${srv.name} settings`;
+        $('ssIcon').hidden = !srv.iconUrl;
+        if (srv.iconUrl) $('ssIcon').src = srv.iconUrl;
+        await refreshServerSettings();
+        $('serverSettingsDialog').showModal();
+    }
+
+    async function refreshServerSettings() {
+        const srv = state.workspace.servers.find(s => s.id === ssServerId);
+        const isOwner = srv.myRole === 'owner' || state.workspace.isGlobalAdmin;
+        const [members, users] = await Promise.all([api(`/api/servers/${ssServerId}/members`), loadUsers()]);
+        const memberIds = new Set(members.map(m => m.userId));
+        $('ssAddMemberSelect').innerHTML = users.filter(u => !memberIds.has(u.id)).map(u =>
+            `<option value="${u.id}">${escapeHtml(u.displayName)} (@${escapeHtml(u.userName)})</option>`).join('');
+        $('ssMembers').innerHTML = members.map(m => `<li>
+            <span>${escapeHtml(m.displayName)} <span class="muted">@${escapeHtml(m.userName)} · ${m.role}</span></span>
+            ${isOwner && m.role !== 'owner' ? `<button type="button" class="tiny-btn" data-set-role="${m.userId}" data-role="${m.role === 'admin' ? 'member' : 'admin'}">${m.role === 'admin' ? 'Remove admin' : 'Make admin'}</button>` : ''}
+        </li>`).join('');
+        $('ssEmojis').innerHTML = emojiListHtml(state.workspace.emojis.filter(e => e.serverId === ssServerId));
+    }
+
+    function emojiListHtml(list) {
+        return list.map(e => `<li><span><img class="emoji" src="${escapeHtml(e.url)}" alt=""> :${escapeHtml(e.name)}:</span>
+            <button type="button" class="tiny-btn danger" data-delete-emoji="${e.id}">Delete</button></li>`).join('');
+    }
+
+    async function afterEmojiChange() {
+        await loadWorkspace(false);
+        renderMessages(false);
+        if ($('serverSettingsDialog').open) await refreshServerSettings();
+        if ($('adminDialog').open) $('adminEmojis').innerHTML = emojiListHtml(state.workspace.emojis.filter(e => !e.serverId));
+    }
+
+    const guard = (fn) => (e) => { e.preventDefault?.(); fn(e).catch(err => showToast(err.message)); };
+
+    $('ssIconInput').addEventListener('change', guard(async () => {
+        const file = $('ssIconInput').files[0];
+        $('ssIconInput').value = '';
+        if (!file) return;
+        const fd = new FormData(); fd.append('file', file);
+        const { iconUrl } = await upload(`/api/servers/${ssServerId}/icon`, fd);
+        $('ssIcon').src = iconUrl; $('ssIcon').hidden = false;
+        await loadWorkspace(false);
+        showToast('Icon updated.');
+    }));
+
+    $('ssAddMemberForm').addEventListener('submit', guard(async () => {
+        const userId = $('ssAddMemberSelect').value;
+        if (!userId) return;
+        await api(`/api/servers/${ssServerId}/members`, { method: 'POST', body: JSON.stringify({ userId }) });
+        showToast('Member added.');
+        await refreshServerSettings();
+    }));
+
+    $('ssMembers').addEventListener('click', guard(async (e) => {
+        const btn = e.target.closest('[data-set-role]');
+        if (!btn) return;
+        await api(`/api/servers/${ssServerId}/members/${btn.dataset.setRole}/role`, { method: 'PUT', body: JSON.stringify({ role: btn.dataset.role }) });
+        await refreshServerSettings();
+    }));
+
+    async function addEmoji(form, url) {
+        const fd = new FormData(form);
+        await upload(url, fd);
+        form.reset();
+        showToast('Emoji added.');
+        await afterEmojiChange();
+    }
+    $('ssEmojiForm').addEventListener('submit', guard(async (e) => addEmoji(e.target, `/api/servers/${ssServerId}/emojis`)));
+    $('adminEmojiForm').addEventListener('submit', guard(async (e) => addEmoji(e.target, '/api/admin/emojis')));
+
+    const onDeleteEmoji = guard(async (e) => {
+        const btn = e.target.closest('[data-delete-emoji]');
+        if (!btn || !confirm('Delete this emoji?')) return;
+        await api(`/api/emojis/${btn.dataset.deleteEmoji}`, { method: 'DELETE' });
+        await afterEmojiChange();
+    });
+    $('ssEmojis').addEventListener('click', onDeleteEmoji);
+    $('adminEmojis').addEventListener('click', onDeleteEmoji);
+
+    // ---- Global admin ----
+    async function refreshAdmin() {
+        const [users, servers, settings] = await Promise.all([api('/api/admin/users'), api('/api/admin/servers'), api('/api/admin/settings')]);
+        $('adminMaxUpload').value = settings.maxUploadMb;
+        $('adminUsers').innerHTML = users.map(u => `<li>
+            <span>${escapeHtml(u.displayName)} <span class="muted">@${escapeHtml(u.userName)}${u.isGlobalAdmin ? ' · global admin' : ''}${u.isActive ? '' : ' · banned'}</span></span>
+            ${u.isGlobalAdmin ? '' : `<button type="button" class="tiny-btn ${u.isActive ? 'danger' : ''}" data-ban="${u.id}" data-banned="${u.isActive}">${u.isActive ? 'Ban' : 'Unban'}</button>`}
+        </li>`).join('');
+        $('adminServers').innerHTML = servers.map(s => `<li>
+            <span>${escapeHtml(s.name)} <span class="muted">${s.isPublic ? 'public' : 'private'} · ${s.memberCount} members</span></span>
+            <button type="button" class="tiny-btn danger" data-delete-server="${s.id}" data-name="${escapeHtml(s.name)}">Delete</button>
+        </li>`).join('');
+        $('adminEmojis').innerHTML = emojiListHtml(state.workspace.emojis.filter(e => !e.serverId));
+    }
+
+    $('openAdminBtn').addEventListener('click', guard(async () => {
+        await refreshAdmin();
+        $('adminDialog').showModal();
+    }));
+
+    $('adminSettingsForm').addEventListener('submit', guard(async () => {
+        const maxUploadMb = Number($('adminMaxUpload').value);
+        await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ maxUploadMb }) });
+        state.workspace.maxUploadMb = maxUploadMb;
+        showToast(`Max upload set to ${maxUploadMb} MB.`);
+    }));
+
+    $('adminUsers').addEventListener('click', guard(async (e) => {
+        const btn = e.target.closest('[data-ban]');
+        if (!btn) return;
+        const banned = btn.dataset.banned === 'true';
+        if (banned && !confirm('Ban this account? They are signed out within a minute.')) return;
+        await api(`/api/admin/users/${btn.dataset.ban}/ban`, { method: 'POST', body: JSON.stringify({ banned }) });
+        await refreshAdmin();
+    }));
+
+    $('adminServers').addEventListener('click', guard(async (e) => {
+        const btn = e.target.closest('[data-delete-server]');
+        if (!btn) return;
+        if (!confirm(`Delete "${btn.dataset.name}" with all its channels and messages? This can't be undone.`)) return;
+        await api(`/api/admin/servers/${btn.dataset.deleteServer}`, { method: 'DELETE' });
+        showToast('Server deleted.');
+        if (serverOfChannel(state.activeChannel?.id)?.id === btn.dataset.deleteServer) state.activeChannel = null;
+        await loadWorkspace(!state.activeChannel);
+        await refreshAdmin();
+    }));
 
     // Boot
     (async () => {

@@ -12,8 +12,6 @@ namespace BulbsChat.Web.Endpoints;
 
 public static class ChatApiEndpoints
 {
-    private const long MaxImageBytes = 2 * 1024 * 1024;
-
     public static IEndpointRouteBuilder MapChatApi(this IEndpointRouteBuilder app, string avatarDir, string uploadDir)
     {
         // Agent login: returns { accessToken, expiresIn, refreshToken } for Bearer auth on every /api route.
@@ -31,11 +29,11 @@ public static class ChatApiEndpoints
 
         var api = app.MapGroup("/api").RequireAuthorization();
 
-        api.MapPost("/me/avatar", async (IFormFile file, ClaimsPrincipal user, UserManager<AppUser> users, CancellationToken ct) =>
+        api.MapPost("/me/avatar", async (IFormFile file, ClaimsPrincipal user, UserManager<AppUser> users, ChatService chat, CancellationToken ct) =>
         {
             var me = await users.FindByIdAsync(GetUserId(user).ToString())
                 ?? throw new UnauthorizedAccessException("User not found.");
-            var (fileName, _, _) = await SaveImageAsync(file, avatarDir, ct);
+            var (fileName, _, _) = await SaveImageAsync(file, avatarDir, await MaxBytes(chat, ct), ct);
 
             var old = me.AvatarUrl;
             me.AvatarUrl = $"/avatars/{fileName}";
@@ -61,7 +59,7 @@ public static class ChatApiEndpoints
             if (!await chat.UserCanAccessChannelAsync(userId, channelId, ct))
                 throw new UnauthorizedAccessException("No access to this channel.");
 
-            var (fileName, contentType, sha) = await SaveImageAsync(file, uploadDir, ct);
+            var (fileName, contentType, sha) = await SaveImageAsync(file, uploadDir, await MaxBytes(chat, ct), ct);
             var text = string.IsNullOrWhiteSpace(caption) ? ImageOnlyContent : caption.Trim();
             var sent = await chat.SendMessageIdempotentAsync(userId, new SendMessageRequest(channelId, Guid.NewGuid(), text), ct);
             var att = await chat.AddAttachmentAsync(userId, sent.Message.Id, Path.GetFileName(file.FileName) is { Length: > 0 } n ? n[..Math.Min(n.Length, 255)] : fileName,
@@ -182,6 +180,109 @@ public static class ChatApiEndpoints
             return Results.Ok();
         });
 
+        api.MapPost("/messages/{messageId:guid}/reactions", async (Guid messageId, ReactRequest req, ClaimsPrincipal user,
+            ChatService chat, IHubContext<ChatHub> hub, CancellationToken ct) =>
+        {
+            var (channelId, reactions) = await chat.ToggleReactionAsync(GetUserId(user), messageId, req.Emoji, ct);
+            await hub.Clients.Group(ChatHub.GroupName(channelId))
+                .SendAsync("ReactionsChanged", new { ChannelId = channelId, MessageId = messageId, Reactions = reactions }, ct);
+            return Results.Ok(reactions);
+        });
+
+        // ---- server management: owner/admins of the server, or a global admin ----
+        var srv = api.MapGroup("/servers/{serverId:guid}").AddEndpointFilter(async (ctx, next) =>
+        {
+            var http = ctx.HttpContext;
+            var serverId = Guid.Parse((string)http.Request.RouteValues["serverId"]!);
+            var chat = http.RequestServices.GetRequiredService<ChatService>();
+            var userId = GetUserId(http.User);
+            // reading the member list only needs membership
+            var ok = http.Request.Method == "GET" && http.Request.Path.Value!.EndsWith("/members")
+                ? await chat.GetServerRoleAsync(userId, serverId) is not null || await chat.IsGlobalAdminAsync(userId)
+                : await chat.CanManageServerAsync(userId, serverId);
+            return ok ? await next(ctx) : Results.Json(new { error = "Only this server's admins can do that." }, statusCode: 403);
+        });
+
+        srv.MapGet("/members", async (Guid serverId, ChatService chat, CancellationToken ct) =>
+            Results.Ok(await chat.ListMembersAsync(serverId, ct)));
+
+        srv.MapPost("/members", async (Guid serverId, AddMemberRequest req, ChatService chat, CancellationToken ct) =>
+        {
+            await chat.AddMemberAsync(serverId, req.UserId, ct);
+            return Results.Ok();
+        });
+
+        // Only the owner (or a global admin) makes or removes admins.
+        srv.MapPut("/members/{memberId:guid}/role", async (Guid serverId, Guid memberId, SetRoleRequest req, ClaimsPrincipal user, ChatService chat, CancellationToken ct) =>
+        {
+            var me = GetUserId(user);
+            if (await chat.GetServerRoleAsync(me, serverId, ct) != "owner" && !await chat.IsGlobalAdminAsync(me, ct))
+                return Results.Json(new { error = "Only the owner can assign admins." }, statusCode: 403);
+            await chat.SetMemberRoleAsync(serverId, memberId, req.Role, ct);
+            return Results.Ok();
+        });
+
+        srv.MapPost("/icon", async (Guid serverId, IFormFile file, ChatService chat, CancellationToken ct) =>
+        {
+            var (fileName, _, _) = await SaveImageAsync(file, uploadDir, await MaxBytes(chat, ct), ct);
+            var url = $"/uploads/{fileName}";
+            await chat.SetServerIconAsync(serverId, url, ct);
+            return Results.Ok(new { iconUrl = url });
+        }).DisableAntiforgery();
+
+        srv.MapPost("/emojis", async (Guid serverId, IFormFile file, [FromForm] string name, ClaimsPrincipal user, ChatService chat, CancellationToken ct) =>
+            Results.Ok(await AddEmoji(serverId, file, name, user, chat, uploadDir, ct))).DisableAntiforgery();
+
+        api.MapDelete("/emojis/{emojiId:guid}", async (Guid emojiId, ClaimsPrincipal user, ChatService chat, CancellationToken ct) =>
+        {
+            var me = GetUserId(user);
+            var ok = await chat.GetEmojiServerAsync(emojiId, ct) is { } sid
+                ? await chat.CanManageServerAsync(me, sid, ct)
+                : await chat.IsGlobalAdminAsync(me, ct);
+            if (!ok) return Results.Json(new { error = "Not allowed." }, statusCode: 403);
+            await chat.DeleteEmojiAsync(emojiId, ct);
+            return Results.NoContent();
+        });
+
+        // ---- global admin ----
+        var admin = api.MapGroup("/admin").AddEndpointFilter(async (ctx, next) =>
+            await ctx.HttpContext.RequestServices.GetRequiredService<ChatService>().IsGlobalAdminAsync(GetUserId(ctx.HttpContext.User))
+                ? await next(ctx)
+                : Results.Json(new { error = "Global admins only." }, statusCode: 403));
+
+        admin.MapGet("/users", async (ChatService chat, CancellationToken ct) => Results.Ok(await chat.ListAllUsersAsync(ct)));
+
+        admin.MapPost("/users/{targetId:guid}/ban", async (Guid targetId, BanRequest req, UserManager<AppUser> users) =>
+        {
+            var target = await users.FindByIdAsync(targetId.ToString());
+            if (target is null) return Results.NotFound();
+            if (target.IsGlobalAdmin) return Results.Json(new { error = "Global admins can't be banned." }, statusCode: 400);
+            target.IsActive = !req.Banned;
+            target.UpdatedAt = DateTimeOffset.UtcNow;
+            await users.UpdateAsync(target);
+            await users.UpdateSecurityStampAsync(target); // signs them out within a minute (see SecurityStampValidatorOptions)
+            return Results.Ok();
+        });
+
+        admin.MapGet("/servers", async (ChatService chat, CancellationToken ct) => Results.Ok(await chat.ListAllServersAsync(ct)));
+
+        admin.MapDelete("/servers/{serverId:guid}", async (Guid serverId, ChatService chat, CancellationToken ct) =>
+        {
+            await chat.DeleteServerAsync(serverId, ct);
+            return Results.NoContent();
+        });
+
+        admin.MapGet("/settings", async (ChatService chat, CancellationToken ct) => Results.Ok(new SettingsDto(await chat.GetMaxUploadMbAsync(ct))));
+
+        admin.MapPut("/settings", async (SettingsDto req, ChatService chat, CancellationToken ct) =>
+        {
+            await chat.SetMaxUploadMbAsync(req.MaxUploadMb, ct);
+            return Results.Ok(req);
+        });
+
+        admin.MapPost("/emojis", async (IFormFile file, [FromForm] string name, ClaimsPrincipal user, ChatService chat, CancellationToken ct) =>
+            Results.Ok(await AddEmoji(null, file, name, user, chat, uploadDir, ct))).DisableAntiforgery();
+
         api.MapGet("/search", async (string q, ClaimsPrincipal user, ChatService chat, CancellationToken ct) =>
             Results.Ok(await chat.SearchMessagesAsync(GetUserId(user), q, 30, ct)));
 
@@ -190,11 +291,29 @@ public static class ChatApiEndpoints
 
     public const string ImageOnlyContent = "\U0001F4F7";
 
-    // Validates size and magic bytes, then writes the file under a random name. Returns (name, content type, sha256).
-    private static async Task<(string FileName, string ContentType, string Sha256)> SaveImageAsync(IFormFile file, string dir, CancellationToken ct)
+    private static async Task<long> MaxBytes(ChatService chat, CancellationToken ct) => await chat.GetMaxUploadMbAsync(ct) * 1024L * 1024;
+
+    private const long MaxEmojiBytes = 512 * 1024;
+
+    private static async Task<EmojiDto> AddEmoji(Guid? serverId, IFormFile file, string name, ClaimsPrincipal user, ChatService chat, string uploadDir, CancellationToken ct)
     {
-        if (file.Length is 0 or > MaxImageBytes)
-            throw new ArgumentException("Image must be between 1 byte and 2 MB.");
+        var (fileName, _, _) = await SaveImageAsync(file, uploadDir, MaxEmojiBytes, ct);
+        try
+        {
+            return await chat.AddEmojiAsync(serverId, name, $"/uploads/{fileName}", GetUserId(user), ct);
+        }
+        catch
+        {
+            File.Delete(Path.Combine(uploadDir, fileName));
+            throw;
+        }
+    }
+
+    // Validates size and magic bytes, then writes the file under a random name. Returns (name, content type, sha256).
+    private static async Task<(string FileName, string ContentType, string Sha256)> SaveImageAsync(IFormFile file, string dir, long maxBytes, CancellationToken ct)
+    {
+        if (file.Length == 0 || file.Length > maxBytes)
+            throw new ArgumentException($"Image must be {(maxBytes >= 1024 * 1024 ? $"{maxBytes / (1024 * 1024)} MB" : $"{maxBytes / 1024} KB")} or smaller.");
 
         var head = new byte[12];
         await using (var s = file.OpenReadStream())

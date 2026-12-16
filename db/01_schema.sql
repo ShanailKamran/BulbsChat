@@ -193,6 +193,37 @@ CREATE TABLE IF NOT EXISTS message_hides (
     PRIMARY KEY (user_id, message_id)
 );
 
+-- Global admins (ban users, delete servers, app settings, global emojis) and server icons.
+ALTER TABLE users   ADD COLUMN IF NOT EXISTS is_global_admin BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE servers ADD COLUMN IF NOT EXISTS icon_url VARCHAR(300);
+
+-- One row per (message, user, emoji). emoji is a unicode emoji or :custom_name:.
+CREATE TABLE IF NOT EXISTS message_reactions (
+    message_id  UUID        NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    user_id     UUID        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    emoji       VARCHAR(64) NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (message_id, user_id, emoji)
+);
+
+-- server_id NULL = global emoji (added by a global admin); otherwise added by that server's admins.
+CREATE TABLE IF NOT EXISTS custom_emojis (
+    id          UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+    server_id   UUID         REFERENCES servers(id) ON DELETE CASCADE,
+    name        VARCHAR(32)  NOT NULL CHECK (name ~ '^[a-z0-9_]{2,32}$'),
+    url         VARCHAR(300) NOT NULL,
+    created_by  UUID         REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_custom_emojis_scope_name
+    ON custom_emojis (COALESCE(server_id, '00000000-0000-0000-0000-000000000000'::uuid), name);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key    VARCHAR(64) PRIMARY KEY,
+    value  TEXT        NOT NULL
+);
+INSERT INTO app_settings (key, value) VALUES ('max_upload_mb', '2') ON CONFLICT DO NOTHING;
+
 -- -----------------------------------------------------------------------------
 -- 8. AUDIT LOG (Append-only forensic log populated by triggers & procedures)
 -- -----------------------------------------------------------------------------
