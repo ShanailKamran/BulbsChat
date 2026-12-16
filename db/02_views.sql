@@ -56,6 +56,8 @@ WITH accessible_channels AS (
     JOIN users u ON (u.id = c.dm_user_a_id OR u.id = c.dm_user_b_id)
     WHERE c.channel_type = 'dm'
 )
+-- Counts stop at 100 (the UI shows "99+"), so a channel nobody has opened costs at most
+-- 100 index entries instead of its whole history.
 SELECT
     ac.user_id,
     ac.channel_id,
@@ -64,21 +66,20 @@ SELECT
     ac.channel_type,
     rr.last_read_message_id,
     rr.last_read_at,
-    COUNT(m.id) AS unread_count
+    n.unread_count
 FROM accessible_channels ac
 LEFT JOIN read_receipts rr
        ON rr.channel_id = ac.channel_id
       AND rr.user_id    = ac.user_id
-LEFT JOIN messages m
-       ON m.channel_id  = ac.channel_id
-      AND m.is_deleted  = FALSE
-      AND m.sender_id  <> ac.user_id
-      AND (rr.last_read_at IS NULL OR m.created_at > rr.last_read_at)
-GROUP BY
-    ac.user_id,
-    ac.channel_id,
-    ac.server_id,
-    ac.channel_name,
-    ac.channel_type,
-    rr.last_read_message_id,
-    rr.last_read_at;
+CROSS JOIN LATERAL (
+    SELECT COUNT(*) AS unread_count
+    FROM (
+        SELECT 1
+        FROM messages m
+        WHERE m.channel_id = ac.channel_id
+          AND m.is_deleted = FALSE
+          AND m.sender_id <> ac.user_id
+          AND (rr.last_read_at IS NULL OR m.created_at > rr.last_read_at)
+        LIMIT 100
+    ) capped
+) n;

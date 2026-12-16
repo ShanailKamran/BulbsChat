@@ -145,6 +145,11 @@ CREATE INDEX IF NOT EXISTS idx_messages_channel_timeline
     ON messages (channel_id, client_sent_at DESC, id DESC)
     WHERE is_deleted = FALSE;
 
+-- Unread counting: messages in a channel newer than a read pointer.
+CREATE INDEX IF NOT EXISTS idx_messages_channel_created
+    ON messages (channel_id, created_at)
+    WHERE is_deleted = FALSE;
+
 CREATE INDEX IF NOT EXISTS idx_messages_search_gin
     ON messages USING GIN (search_vector);
 

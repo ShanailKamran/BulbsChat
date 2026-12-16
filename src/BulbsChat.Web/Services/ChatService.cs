@@ -595,6 +595,44 @@ public sealed class ChatService
         await _db.SaveChangesAsync(ct);
     }
 
+    public async Task UpdateServerAsync(Guid serverId, UpdateServerRequest req, CancellationToken ct = default)
+    {
+        var name = req.Name?.Trim() ?? "";
+        if (name.Length is < 2 or > 100) throw new ArgumentException("Server name must be 2-100 characters.");
+        var desc = string.IsNullOrWhiteSpace(req.Description) ? null : req.Description.Trim()[..Math.Min(req.Description.Trim().Length, 300)];
+        await _db.Servers.Where(s => s.Id == serverId).ExecuteUpdateAsync(s => s
+            .SetProperty(x => x.Name, name)
+            .SetProperty(x => x.Description, desc)
+            .SetProperty(x => x.IsPublic, req.IsPublic)
+            .SetProperty(x => x.UpdatedAt, DateTimeOffset.UtcNow), ct);
+    }
+
+    // Owners can't be removed; only the owner or a global admin can remove another admin.
+    public async Task RemoveMemberAsync(Guid actorId, Guid serverId, Guid userId, CancellationToken ct = default)
+    {
+        var m = await _db.Memberships.FirstOrDefaultAsync(x => x.ServerId == serverId && x.UserId == userId, ct)
+            ?? throw new KeyNotFoundException("Not a member.");
+        if (m.Role == "owner") throw new InvalidOperationException("The owner can't be removed.");
+        if (m.Role == "admin" && await GetServerRoleAsync(actorId, serverId, ct) != "owner" && !await IsGlobalAdminAsync(actorId, ct))
+            throw new UnauthorizedAccessException("Only the owner can remove an admin.");
+        _db.Memberships.Remove(m);
+        await _db.SaveChangesAsync(ct);
+    }
+
+    // Keeps at least one channel so the server stays usable.
+    public async Task<Guid> DeleteChannelAsync(Guid channelId, CancellationToken ct = default)
+    {
+        var serverId = await _db.Channels.Where(c => c.Id == channelId && c.ServerId != null).Select(c => c.ServerId).FirstOrDefaultAsync(ct)
+            ?? throw new KeyNotFoundException("Channel not found.");
+        if (await _db.Channels.CountAsync(c => c.ServerId == serverId, ct) <= 1)
+            throw new InvalidOperationException("A server needs at least one channel.");
+        await _db.Channels.Where(c => c.Id == channelId).ExecuteDeleteAsync(ct);
+        return serverId;
+    }
+
+    public Task<Guid?> GetChannelServerAsync(Guid channelId, CancellationToken ct = default) =>
+        _db.Channels.Where(c => c.Id == channelId).Select(c => c.ServerId).FirstOrDefaultAsync(ct);
+
     public async Task SetServerIconAsync(Guid serverId, string url, CancellationToken ct = default) =>
         await _db.Servers.Where(s => s.Id == serverId).ExecuteUpdateAsync(s => s.SetProperty(x => x.IconUrl, url), ct);
 
@@ -748,31 +786,42 @@ public sealed class ChatService
         try
         {
             await using var cmd = new NpgsqlCommand(@"
-                WITH q AS (SELECT websearch_to_tsquery('english', @query) AS tsq)
+                -- Rank only the newest 200 accessible matches: common words match most of the table,
+                -- and ranking all of them took seconds at 200k messages.
+                WITH q AS (SELECT websearch_to_tsquery('english', @query) AS tsq),
+                recent AS (
+                    SELECT m.id, m.channel_id, m.sender_id, m.content, m.client_sent_at, m.search_vector
+                    FROM messages m
+                    JOIN channels c ON c.id = m.channel_id
+                    CROSS JOIN q
+                    WHERE m.is_deleted = FALSE
+                      AND m.search_vector @@ q.tsq
+                      AND NOT EXISTS (SELECT 1 FROM message_hides h WHERE h.user_id = @uid AND h.message_id = m.id)
+                      AND (
+                          (c.channel_type = 'dm' AND @uid IN (c.dm_user_a_id, c.dm_user_b_id))
+                          OR EXISTS (
+                              SELECT 1 FROM memberships mb
+                              WHERE mb.server_id = c.server_id AND mb.user_id = @uid
+                          )
+                      )
+                    ORDER BY m.client_sent_at DESC
+                    LIMIT 200
+                )
                 SELECT
-                    m.id,
-                    m.channel_id,
+                    r.id,
+                    r.channel_id,
                     c.name,
                     COALESCE(s.name, 'Direct Message'),
                     u.display_name,
-                    m.content,
-                    m.client_sent_at,
-                    ts_rank_cd(m.search_vector, q.tsq) AS rank
-                FROM messages m
-                JOIN channels c ON c.id = m.channel_id
+                    r.content,
+                    r.client_sent_at,
+                    ts_rank_cd(r.search_vector, q.tsq) AS rank
+                FROM recent r
+                JOIN channels c ON c.id = r.channel_id
                 LEFT JOIN servers s ON s.id = c.server_id
-                JOIN users u ON u.id = m.sender_id
+                JOIN users u ON u.id = r.sender_id
                 CROSS JOIN q
-                WHERE m.is_deleted = FALSE
-                  AND m.search_vector @@ q.tsq
-                  AND (
-                      (c.channel_type = 'dm' AND @uid IN (c.dm_user_a_id, c.dm_user_b_id))
-                      OR EXISTS (
-                          SELECT 1 FROM memberships mb
-                          WHERE mb.server_id = c.server_id AND mb.user_id = @uid
-                      )
-                  )
-                ORDER BY rank DESC, m.client_sent_at DESC
+                ORDER BY rank DESC, r.client_sent_at DESC
                 LIMIT @lim;", conn);
 
             cmd.Parameters.AddWithValue("query", trimmed);

@@ -36,9 +36,10 @@
                 <span class="avatar" id="myAvatar" aria-hidden="true">?</span>
             </button>
             <input type="file" id="avatarInput" accept="image/png,image/jpeg,image/gif,image/webp" hidden />
-            <div class="user-pill">
+            <div class="user-pill" id="openProfileBtn" role="button" tabindex="0" title="Edit profile">
                 <span class="user-name" id="currentUserName">…</span>
                 <span class="user-region" id="currentUserRegion">KHI</span>
+                <span class="user-status" id="currentUserStatus"></span>
             </div>
             <button type="button" class="btn btn-sm btn-ghost" id="openAdminBtn" hidden>Admin</button>
             <form method="post" asp-page="/Account/Logout" class="inline-form">
@@ -60,7 +61,6 @@
             </div>
             <div class="topbar-right">
                 <span class="conn-badge" id="connStatus">Connecting…</span>
-                <button type="button" class="btn btn-sm btn-ghost" id="testIdempotencyBtn" title="Re-send last message with same idempotency key" hidden>Test Dedup</button>
             </div>
         </header>
 
@@ -71,11 +71,17 @@
             <div class="messages-list" id="messagesList" role="log" aria-live="polite"></div>
             <div class="typing-indicator" id="typingIndicator" aria-live="polite"></div>
         </div>
+        <button type="button" class="jump-btn" id="jumpBtn" hidden>New messages ↓</button>
+
+        <div class="reply-bar" id="replyBar" hidden>
+            <span id="replyText"></span>
+            <button type="button" class="icon-btn" id="cancelReplyBtn" aria-label="Cancel reply">✕</button>
+        </div>
 
         <form class="composer" id="composerForm" autocomplete="off">
             <button type="button" class="icon-btn" id="attachBtn" title="Share an image" aria-label="Share an image" disabled>📎</button>
             <input type="file" id="attachInput" accept="image/png,image/jpeg,image/gif,image/webp" hidden />
-            <input type="text" id="messageInput" placeholder="Message" maxlength="4000" required disabled aria-label="Message text" />
+            <textarea id="messageInput" rows="1" placeholder="Message" maxlength="4000" required disabled aria-label="Message text"></textarea>
             <button type="submit" class="btn btn-primary" id="sendBtn" disabled>Send</button>
         </form>
     </section>
@@ -161,12 +167,12 @@
     <form id="editMessageForm" class="modal-form">
         <input type="hidden" name="messageId" />
         <label class="field">
-            <span>Message Content (audited by PostgreSQL trigger)</span>
+            <span>Message</span>
             <textarea name="content" rows="4" required maxlength="4000" autofocus></textarea>
         </label>
         <div class="modal-actions">
             <button type="button" class="btn btn-ghost" data-close>Cancel</button>
-            <button type="submit" class="btn btn-primary">Save Edit</button>
+            <button type="submit" class="btn btn-primary">Save</button>
         </div>
     </form>
 </dialog>
@@ -174,6 +180,13 @@
 <dialog id="serverSettingsDialog" class="modal modal-wide" aria-labelledby="serverSettingsTitle">
     <h1 id="serverSettingsTitle">Server settings</h1>
     <div class="admin-section">
+        <h2>Details</h2>
+        <form class="modal-form" id="ssDetailsForm" style="margin-top:0">
+            <input name="name" required minlength="2" maxlength="100" placeholder="Server name" aria-label="Server name" />
+            <input name="description" maxlength="300" placeholder="Description (optional)" aria-label="Description" />
+            <label class="checkbox-row"><input name="isPublic" type="checkbox" /><span>Public (anyone can join)</span></label>
+            <div class="inline-row"><button type="submit" class="btn btn-sm btn-primary">Save details</button></div>
+        </form>
         <h2>Icon</h2>
         <div class="inline-row">
             <img class="server-icon" id="ssIcon" alt="" hidden />
@@ -192,8 +205,13 @@
             <button type="submit" class="btn btn-sm btn-primary">Add</button>
         </form>
         <ul class="admin-list" id="ssEmojis" style="margin-top:.5rem"></ul>
+        <h2>Channels</h2>
+        <ul class="admin-list" id="ssChannels"></ul>
     </div>
-    <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>Close</button></div>
+    <div class="modal-actions">
+        <button type="button" class="btn btn-ghost danger-text" id="ssDeleteServerBtn" hidden>Delete server</button>
+        <button type="button" class="btn btn-ghost" data-close>Close</button>
+    </div>
 </dialog>
 
 <dialog id="adminDialog" class="modal modal-wide" aria-labelledby="adminTitle">
@@ -218,6 +236,19 @@
         <ul class="admin-list" id="adminEmojis" style="margin-top:.5rem"></ul>
     </div>
     <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>Close</button></div>
+</dialog>
+
+<dialog id="profileDialog" class="modal" aria-labelledby="profileTitle">
+    <h1 id="profileTitle">Your profile</h1>
+    <form id="profileForm" class="modal-form">
+        <label class="field"><span>Display name</span><input name="displayName" required maxlength="100" /></label>
+        <label class="field"><span>Status</span><input name="statusText" maxlength="160" placeholder="What are you up to?" /></label>
+        <p class="muted" style="margin:0;font-size:.82rem">Click your picture in the corner to change it.</p>
+        <div class="modal-actions">
+            <button type="button" class="btn btn-ghost" data-close>Cancel</button>
+            <button type="submit" class="btn btn-primary">Save</button>
+        </div>
+    </form>
 </dialog>
 
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

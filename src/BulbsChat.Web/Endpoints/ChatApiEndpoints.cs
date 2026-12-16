@@ -45,6 +45,20 @@ public static class ChatApiEndpoints
             return Results.Ok(new { avatarUrl = me.AvatarUrl });
         }).DisableAntiforgery(); // cookie is SameSite=Lax, so cross-site multipart posts carry no session
 
+        api.MapPut("/me/profile", async (UpdateProfileRequest req, ClaimsPrincipal user, UserManager<AppUser> users) =>
+        {
+            var me = await users.FindByIdAsync(GetUserId(user).ToString()) ?? throw new UnauthorizedAccessException("User not found.");
+            var name = req.DisplayName?.Trim() ?? "";
+            if (name.Length is < 1 or > 100) throw new ArgumentException("Display name must be 1-100 characters.");
+            var status = req.StatusText?.Trim();
+            if (status?.Length > 160) throw new ArgumentException("Status must be 160 characters or fewer.");
+            me.DisplayName = name;
+            me.StatusText = string.IsNullOrEmpty(status) ? null : status;
+            me.UpdatedAt = DateTimeOffset.UtcNow;
+            await users.UpdateAsync(me);
+            return Results.Ok(new { me.DisplayName, me.StatusText });
+        });
+
         // Share an image in a channel: creates a message (caption or a camera glyph) with the image attached.
         api.MapPost("/channels/{channelId:guid}/images", async (
             Guid channelId,
@@ -224,6 +238,28 @@ public static class ChatApiEndpoints
             return Results.Ok();
         });
 
+        srv.MapPut("", async (Guid serverId, UpdateServerRequest req, ChatService chat, CancellationToken ct) =>
+        {
+            await chat.UpdateServerAsync(serverId, req, ct);
+            return Results.Ok();
+        });
+
+        // Deleting a whole server: its owner or a global admin, not other server admins.
+        srv.MapDelete("", async (Guid serverId, ClaimsPrincipal user, ChatService chat, CancellationToken ct) =>
+        {
+            var me = GetUserId(user);
+            if (await chat.GetServerRoleAsync(me, serverId, ct) != "owner" && !await chat.IsGlobalAdminAsync(me, ct))
+                return Results.Json(new { error = "Only the owner can delete the server." }, statusCode: 403);
+            await chat.DeleteServerAsync(serverId, ct);
+            return Results.NoContent();
+        });
+
+        srv.MapDelete("/members/{memberId:guid}", async (Guid serverId, Guid memberId, ClaimsPrincipal user, ChatService chat, CancellationToken ct) =>
+        {
+            await chat.RemoveMemberAsync(GetUserId(user), serverId, memberId, ct);
+            return Results.NoContent();
+        });
+
         srv.MapPost("/icon", async (Guid serverId, IFormFile file, ChatService chat, CancellationToken ct) =>
         {
             var (fileName, _, _) = await SaveImageAsync(file, uploadDir, await MaxBytes(chat, ct), ct);
@@ -234,6 +270,14 @@ public static class ChatApiEndpoints
 
         srv.MapPost("/emojis", async (Guid serverId, IFormFile file, [FromForm] string name, ClaimsPrincipal user, ChatService chat, CancellationToken ct) =>
             Results.Ok(await AddEmoji(serverId, file, name, user, chat, uploadDir, ct))).DisableAntiforgery();
+
+        api.MapDelete("/channels/{channelId:guid}", async (Guid channelId, ClaimsPrincipal user, ChatService chat, CancellationToken ct) =>
+        {
+            if (await chat.GetChannelServerAsync(channelId, ct) is not { } serverId || !await chat.CanManageServerAsync(GetUserId(user), serverId, ct))
+                return Results.Json(new { error = "Only this server's admins can delete channels." }, statusCode: 403);
+            await chat.DeleteChannelAsync(channelId, ct);
+            return Results.NoContent();
+        });
 
         api.MapDelete("/emojis/{emojiId:guid}", async (Guid emojiId, ClaimsPrincipal user, ChatService chat, CancellationToken ct) =>
         {

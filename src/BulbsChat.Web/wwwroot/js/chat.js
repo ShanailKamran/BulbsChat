@@ -6,7 +6,8 @@
         hasMore: false,
         nextBeforeSentAt: null,
         nextBeforeId: null,
-        lastSentPayload: null,
+        replyTo: null,          // message being replied to
+        users: new Map(),       // userName (lowercase) -> user, for @mentions
         connection: null,
         typingTimer: null,
         avatars: new Map(),
@@ -49,7 +50,9 @@
         sendBtn: $('sendBtn'),
         attachBtn: $('attachBtn'),
         attachInput: $('attachInput'),
-        testIdempotencyBtn: $('testIdempotencyBtn'),
+        jumpBtn: $('jumpBtn'),
+        replyBar: $('replyBar'),
+        replyText: $('replyText'),
         toast: $('toast'),
         newServerDialog: $('newServerDialog'),
         newServerForm: $('newServerForm'),
@@ -111,17 +114,42 @@
 
     async function loadUsers() {
         const users = await api('/api/users');
-        for (const u of users) state.avatars.set(u.id, u.avatarUrl || null);
+        for (const u of users) {
+            state.avatars.set(u.id, u.avatarUrl || null);
+            state.users.set(u.userName.toLowerCase(), u);
+        }
         return users;
     }
 
     // Escaped text with :custom_emoji: names turned into images.
+    // Escaped text with links, :custom_emoji: images and @mentions. Order matters: links first so
+    // emoji/mention markup never lands inside an href.
     function renderText(str) {
-        return escapeHtml(str).replace(/:([a-z0-9_]{2,32}):/g, (m, name) => {
-            const url = state.emojis.get(name);
-            return url ? `<img class="emoji" src="${escapeHtml(url)}" alt=":${name}:" title=":${name}:">` : m;
-        });
+        const parts = escapeHtml(str).split(/(https?:\/\/[^\s<"']+[^\s<"'.,;:!?)\]])/g);
+        return parts.map((part, i) => i % 2
+            ? `<a href="${part}" target="_blank" rel="noopener noreferrer">${part}</a>`
+            : part
+                .replace(/:([a-z0-9_]{2,32}):/g, (m, name) => {
+                    const url = state.emojis.get(name);
+                    return url ? `<img class="emoji" src="${escapeHtml(url)}" alt=":${name}:" title=":${name}:">` : m;
+                })
+                .replace(/(^|[^\w@])@([A-Za-z0-9_.-]{2,50})/g, (m, pre, name) =>
+                    state.users.has(name.toLowerCase()) || name.toLowerCase() === myUserName() ? `${pre}<span class="mention">@${name}</span>` : m)
+        ).join('');
     }
+
+    const myUserName = () => (state.workspace?.currentUser?.userName || '').toLowerCase();
+    const mentionsMe = (text) => !!myUserName() && new RegExp(`(^|[^\\w@])@${myUserName().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text);
+
+    function dayLabel(iso) {
+        const d = new Date(iso), today = new Date();
+        const yesterday = new Date(); yesterday.setDate(today.getDate() - 1);
+        if (d.toDateString() === today.toDateString()) return 'Today';
+        if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
+        return d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long', year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric' });
+    }
+
+    const isNearBottom = () => els.messagesWrap.scrollHeight - els.messagesWrap.scrollTop - els.messagesWrap.clientHeight < 120;
 
     function serverOfChannel(channelId) {
         return state.workspace?.servers.find(s => s.channels.some(c => c.id === channelId)) || null;
@@ -181,11 +209,14 @@
         els.messagesList.innerHTML = state.messages.map((m, i) => {
             const isOwn = m.senderId === myId;
             const prev = state.messages[i - 1];
-            const cont = prev && prev.senderId === m.senderId &&
+            const newDay = !prev || new Date(prev.clientSentAt).toDateString() !== new Date(m.clientSentAt).toDateString();
+            const cont = !newDay && prev.senderId === m.senderId && !m.replyToMessageId &&
                 new Date(m.clientSentAt) - new Date(prev.clientSentAt) < GROUP_GAP_MS;
+            const divider = newDay ? `<div class="day-divider" role="separator">${escapeHtml(dayLabel(m.clientSentAt))}</div>` : '';
             const editedTag = m.editedAt ? '<span class="msg-edited">(edited)</span>' : '';
             const actions = `<div class="msg-actions">
                        <button type="button" class="tiny-btn" data-react-open="${m.id}" title="React" aria-label="React">😀</button>
+                       <button type="button" class="tiny-btn" data-reply="${m.id}">Reply</button>
                        ${isOwn ? `<button type="button" class="tiny-btn" data-edit="${m.id}">Edit</button>` : ''}
                        <button type="button" class="tiny-btn" data-hide="${m.id}">Delete for me</button>
                        ${isOwn || canMod ? `<button type="button" class="tiny-btn danger" data-delete="${m.id}">Delete for everyone</button>` : ''}
@@ -200,12 +231,13 @@
                 `<a href="${escapeHtml(a.url)}" target="_blank" rel="noopener"><img class="msg-image" src="${escapeHtml(a.url)}" alt="${escapeHtml(a.fileName)}" loading="lazy"></a>`).join('');
             const body = images && m.content === IMAGE_ONLY ? '' : `<div class="msg-body">${renderText(m.content)}</div>`;
             const parent = m.replyToMessageId && state.messages.find(p => p.id === m.replyToMessageId);
-            const replyHint = parent ? `<div class="msg-reply">↪ ${escapeHtml(parent.senderDisplayName)}: ${escapeHtml(parent.content.slice(0, 80))}</div>` : '';
+            const replyHint = parent ? `<div class="msg-reply" data-jump-to="${parent.id}">↪ ${escapeHtml(parent.senderDisplayName)}: ${escapeHtml(parent.content.slice(0, 80))}</div>`
+                : m.replyToMessageId ? '<div class="msg-reply">↪ an earlier message</div>' : '';
             const meta = cont ? '' : `<div class="msg-meta">
                         <span class="msg-sender">${escapeHtml(m.senderDisplayName)}</span>
                         <span class="msg-time">${formatTime(m.clientSentAt)}${editedTag}</span>
                     </div>`;
-            return `<article class="msg-card ${isOwn ? 'own' : ''} ${cont ? 'cont' : ''}" data-msg-id="${m.id}" title="${cont ? formatTime(m.clientSentAt) : ''}">
+            return `${divider}<article class="msg-card ${isOwn ? 'own' : ''} ${cont ? 'cont' : ''} ${!isOwn && mentionsMe(m.content) ? 'mentions-me' : ''}" data-msg-id="${m.id}" title="${cont ? formatTime(m.clientSentAt) : ''}">
                 ${cont ? '<span class="avatar-spacer"></span>' : avatarHtml(m.senderId, m.senderDisplayName)}
                 <div class="msg-main">
                     ${replyHint}
@@ -222,12 +254,23 @@
 
         if (scrollToBottom) {
             els.messagesWrap.scrollTop = els.messagesWrap.scrollHeight;
+            els.jumpBtn.hidden = true;
         }
+    }
+
+    const unreadPill = (n) => n > 0 ? `<span class="unread-pill">${n > 99 ? '99+' : n}</span>` : '';
+
+    function updateTitle() {
+        const ws = state.workspace;
+        const total = ws ? [...ws.servers.flatMap(s => s.channels), ...ws.directMessages].reduce((t, c) => t + (c.unreadCount || 0), 0) : 0;
+        document.title = total ? `(${total > 99 ? '99+' : total}) BulbsChat` : 'BulbsChat';
     }
 
     function renderWorkspace() {
         const ws = state.workspace;
         if (!ws) return;
+        updateTitle();
+        $('currentUserStatus').textContent = ws.currentUser.statusText || '';
 
         els.currentUserName.textContent = ws.currentUser.displayName;
         state.avatars.set(ws.currentUser.id, ws.currentUser.avatarUrl || null);
@@ -253,7 +296,7 @@
                 </div>`;
             for (const ch of srv.channels) {
                 const active = state.activeChannel?.id === ch.id ? 'active' : '';
-                const badge = ch.unreadCount > 0 ? `<span class="unread-pill">${ch.unreadCount}</span>` : '';
+                const badge = unreadPill(ch.unreadCount);
                 const prefix = ch.channelType === 'announcement' ? '📢' : '#';
                 html += `<button type="button" class="channel-item ${active}" data-channel-id="${ch.id}">
                     <span>${prefix} ${escapeHtml(ch.name)}</span>
@@ -270,7 +313,7 @@
         } else {
             for (const dm of ws.directMessages) {
                 const active = state.activeChannel?.id === dm.id ? 'active' : '';
-                const badge = dm.unreadCount > 0 ? `<span class="unread-pill">${dm.unreadCount}</span>` : '';
+                const badge = unreadPill(dm.unreadCount);
                 html += `<button type="button" class="channel-item ${active}" data-channel-id="${dm.id}">
                     <span>@ ${escapeHtml(dm.name)}</span>
                     ${badge}
@@ -380,7 +423,7 @@
         }
 
         if (result.wasDuplicate) {
-            showToast('Duplicate clientMessageId rejected by PostgreSQL idempotency constraint.');
+            showToast('That message was already sent.');
         } else {
             upsertMessage(result.message);
             renderMessages(true);
@@ -397,10 +440,15 @@
 
         conn.on('MessageReceived', async (msg) => {
             if (!state.avatars.has(msg.senderId)) await loadUsers().catch(() => {});
+            notifyIfNeeded(msg);
             if (state.activeChannel?.id === msg.channelId) {
+                const mine = msg.senderId === state.workspace?.currentUser?.id;
+                const follow = mine || isNearBottom();
                 upsertMessage(msg);
-                renderMessages(true);
-                await markChannelRead(msg.channelId, msg.id);
+                renderMessages(follow);
+                if (!follow) els.jumpBtn.hidden = false;
+                if (!document.hidden) await markChannelRead(msg.channelId, msg.id);
+                else { const ch = findChannelById(msg.channelId); if (ch) { ch.unreadCount += 1; updateTitle(); } }
             } else {
                 const ch = findChannelById(msg.channelId);
                 if (ch) {
@@ -533,20 +581,23 @@
         if (!state.activeChannel) return;
         const content = els.messageInput.value.trim();
         if (!content) return;
+        askNotificationPermission();
 
         const payload = {
             channelId: state.activeChannel.id,
             clientMessageId: uuid(),
             content,
-            replyToMessageId: null,
+            replyToMessageId: state.replyTo?.id ?? null,
             clientSentAt: new Date().toISOString()
         };
-        state.lastSentPayload = payload;
-        els.testIdempotencyBtn.hidden = false;
         els.messageInput.value = '';
+        autosize();
+        setReply(null);
         try {
             await sendPayload(payload);
         } catch (err) {
+            els.messageInput.value = content; // don't lose what they typed
+            autosize();
             showToast(err.message);
         }
     });
@@ -557,14 +608,63 @@
         }
     });
 
-    els.testIdempotencyBtn.addEventListener('click', async () => {
-        if (!state.lastSentPayload) return;
-        try {
-            await sendPayload(state.lastSentPayload);
-        } catch (err) {
-            showToast(err.message);
+    // Enter sends, Shift+Enter adds a line, Up on an empty box edits your last message.
+    function autosize() {
+        const el = els.messageInput, max = 144; // ~6 lines, then it scrolls
+        el.style.height = 'auto';
+        const h = el.scrollHeight + el.offsetHeight - el.clientHeight; // include borders
+        el.style.height = `${Math.min(h, max)}px`;
+        el.style.overflowY = h > max ? 'auto' : 'hidden';
+    }
+    els.messageInput.addEventListener('input', autosize);
+    els.messageInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+            e.preventDefault();
+            els.composerForm.requestSubmit();
+        } else if (e.key === 'ArrowUp' && !els.messageInput.value) {
+            const mine = [...state.messages].reverse().find(m => m.senderId === state.workspace?.currentUser?.id);
+            if (mine) { e.preventDefault(); openEdit(mine); }
+        } else if (e.key === 'Escape' && state.replyTo) {
+            setReply(null);
         }
     });
+
+    function setReply(msg) {
+        state.replyTo = msg;
+        els.replyBar.hidden = !msg;
+        if (msg) {
+            els.replyText.textContent = `Replying to ${msg.senderDisplayName}: ${msg.content.slice(0, 80)}`;
+            els.messageInput.focus();
+        }
+    }
+    $('cancelReplyBtn').addEventListener('click', () => setReply(null));
+
+    els.jumpBtn.addEventListener('click', () => {
+        els.messagesWrap.scrollTop = els.messagesWrap.scrollHeight;
+        els.jumpBtn.hidden = true;
+    });
+    els.messagesWrap.addEventListener('scroll', () => { if (isNearBottom()) els.jumpBtn.hidden = true; }, { passive: true });
+
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && state.activeChannel) {
+            const last = state.messages.at(-1);
+            markChannelRead(state.activeChannel.id, last?.id ?? null).then(updateTitle);
+        }
+    });
+
+    // Browser notifications for DMs and @mentions while the tab is in the background (HTTPS only).
+    function askNotificationPermission() {
+        if ('Notification' in window && Notification.permission === 'default' && window.isSecureContext)
+            Notification.requestPermission().catch(() => {});
+    }
+    function notifyIfNeeded(msg) {
+        if (!document.hidden || msg.senderId === state.workspace?.currentUser?.id) return;
+        if (!('Notification' in window) || Notification.permission !== 'granted') return;
+        const isDm = state.workspace?.directMessages.some(d => d.id === msg.channelId);
+        if (!isDm && !mentionsMe(msg.content)) return;
+        const n = new Notification(msg.senderDisplayName, { body: msg.content.slice(0, 140), tag: msg.channelId });
+        n.onclick = () => { window.focus(); selectChannel(msg.channelId); n.close(); };
+    }
 
     els.loadMoreBtn.addEventListener('click', async () => {
         if (!state.activeChannel || !state.hasMore) return;
@@ -601,13 +701,24 @@
             renderMessages(false);
             return;
         }
+        const replyBtn = e.target.closest('[data-reply]');
+        if (replyBtn) {
+            setReply(state.messages.find(m => m.id === replyBtn.dataset.reply) || null);
+            replyBtn.closest('.msg-card')?.classList.remove('show-actions');
+            return;
+        }
+        const jump = e.target.closest('[data-jump-to]');
+        if (jump) {
+            const card = els.messagesList.querySelector(`[data-msg-id="${jump.dataset.jumpTo}"]`);
+            card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            card?.classList.add('flash');
+            setTimeout(() => card?.classList.remove('flash'), 1200);
+            return;
+        }
         const editBtn = e.target.closest('[data-edit]');
         if (editBtn) {
             const msg = state.messages.find(m => m.id === editBtn.dataset.edit);
-            if (!msg) return;
-            els.editMessageForm.elements.messageId.value = msg.id;
-            els.editMessageForm.elements.content.value = msg.content;
-            els.editMessageDialog.showModal();
+            if (msg) openEdit(msg);
             return;
         }
         const hideBtn = e.target.closest('[data-hide]');
@@ -657,6 +768,12 @@
         }
     });
 
+    function openEdit(msg) {
+        els.editMessageForm.elements.messageId.value = msg.id;
+        els.editMessageForm.elements.content.value = msg.content;
+        els.editMessageDialog.showModal();
+    }
+
     els.editMessageForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         const messageId = els.editMessageForm.elements.messageId.value;
@@ -668,7 +785,7 @@
                 await api(`/api/messages/${messageId}`, { method: 'PUT', body: JSON.stringify({ content }) });
             }
             els.editMessageDialog.close();
-            showToast('Message edited (logged to audit_log).');
+            showToast('Message edited.');
         } catch (err) {
             showToast(err.message);
         }
@@ -780,9 +897,29 @@
     });
 
     els.attachBtn.addEventListener('click', () => els.attachInput.click());
-    els.attachInput.addEventListener('change', async () => {
+    els.attachInput.addEventListener('change', () => {
         const file = els.attachInput.files[0];
         els.attachInput.value = '';
+        shareImage(file);
+    });
+    els.messageInput.addEventListener('paste', (e) => {
+        const file = [...(e.clipboardData?.files || [])].find(f => f.type.startsWith('image/'));
+        if (file) { e.preventDefault(); shareImage(file); }
+    });
+    const chatMain = document.querySelector('.chat-main');
+    let dragDepth = 0;
+    chatMain.addEventListener('dragenter', (e) => { if (e.dataTransfer?.types.includes('Files') && state.activeChannel) { dragDepth++; chatMain.classList.add('drop-target'); } });
+    chatMain.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; chatMain.classList.remove('drop-target'); } });
+    chatMain.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
+    chatMain.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dragDepth = 0;
+        chatMain.classList.remove('drop-target');
+        const file = [...(e.dataTransfer?.files || [])].find(f => f.type.startsWith('image/'));
+        if (file) shareImage(file);
+    });
+
+    async function shareImage(file) {
         if (!file || !state.activeChannel) return;
         if (file.size > maxUploadBytes()) { showToast(`Image must be ${state.workspace.maxUploadMb} MB or smaller.`); return; }
         const fd = new FormData();
@@ -794,6 +931,7 @@
             const body = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(body.error || `Upload failed (${res.status})`);
             els.messageInput.value = '';
+            autosize();
             upsertMessage(body.message);
             renderMessages(true);
         } catch (err) {
@@ -801,7 +939,7 @@
         } finally {
             els.attachBtn.disabled = false;
         }
-    });
+    }
 
     els.avatarBtn.addEventListener('click', () => els.avatarInput.click());
     els.avatarInput.addEventListener('change', async () => {
@@ -834,6 +972,11 @@
         $('serverSettingsTitle').textContent = `${srv.name} settings`;
         $('ssIcon').hidden = !srv.iconUrl;
         if (srv.iconUrl) $('ssIcon').src = srv.iconUrl;
+        const f = $('ssDetailsForm').elements;
+        f.name.value = srv.name;
+        f.description.value = srv.description || '';
+        f.isPublic.checked = srv.isPublic;
+        $('ssDeleteServerBtn').hidden = !(srv.myRole === 'owner' || state.workspace.isGlobalAdmin);
         await refreshServerSettings();
         $('serverSettingsDialog').showModal();
     }
@@ -845,9 +988,17 @@
         const memberIds = new Set(members.map(m => m.userId));
         $('ssAddMemberSelect').innerHTML = users.filter(u => !memberIds.has(u.id)).map(u =>
             `<option value="${u.id}">${escapeHtml(u.displayName)} (@${escapeHtml(u.userName)})</option>`).join('');
+        const me = state.workspace.currentUser.id;
         $('ssMembers').innerHTML = members.map(m => `<li>
             <span>${escapeHtml(m.displayName)} <span class="muted">@${escapeHtml(m.userName)} · ${m.role}</span></span>
-            ${isOwner && m.role !== 'owner' ? `<button type="button" class="tiny-btn" data-set-role="${m.userId}" data-role="${m.role === 'admin' ? 'member' : 'admin'}">${m.role === 'admin' ? 'Remove admin' : 'Make admin'}</button>` : ''}
+            <span class="inline-row">
+                ${isOwner && m.role !== 'owner' ? `<button type="button" class="tiny-btn" data-set-role="${m.userId}" data-role="${m.role === 'admin' ? 'member' : 'admin'}">${m.role === 'admin' ? 'Remove admin' : 'Make admin'}</button>` : ''}
+                ${m.role !== 'owner' && m.userId !== me && (isOwner || m.role === 'member') ? `<button type="button" class="tiny-btn danger" data-kick="${m.userId}" data-name="${escapeHtml(m.displayName)}">Remove</button>` : ''}
+            </span>
+        </li>`).join('');
+        $('ssChannels').innerHTML = srv.channels.map(c => `<li>
+            <span># ${escapeHtml(c.name)}</span>
+            ${srv.channels.length > 1 ? `<button type="button" class="tiny-btn danger" data-delete-channel="${c.id}" data-name="${escapeHtml(c.name)}">Delete</button>` : ''}
         </li>`).join('');
         $('ssEmojis').innerHTML = emojiListHtml(state.workspace.emojis.filter(e => e.serverId === ssServerId));
     }
@@ -886,10 +1037,62 @@
     }));
 
     $('ssMembers').addEventListener('click', guard(async (e) => {
+        const kick = e.target.closest('[data-kick]');
+        if (kick) {
+            if (!confirm(`Remove ${kick.dataset.name} from this server?`)) return;
+            await api(`/api/servers/${ssServerId}/members/${kick.dataset.kick}`, { method: 'DELETE' });
+            await refreshServerSettings();
+            return;
+        }
         const btn = e.target.closest('[data-set-role]');
         if (!btn) return;
         await api(`/api/servers/${ssServerId}/members/${btn.dataset.setRole}/role`, { method: 'PUT', body: JSON.stringify({ role: btn.dataset.role }) });
         await refreshServerSettings();
+    }));
+
+    $('ssDetailsForm').addEventListener('submit', guard(async (e) => {
+        const f = e.target.elements;
+        await api(`/api/servers/${ssServerId}`, { method: 'PUT', body: JSON.stringify({ name: f.name.value, description: f.description.value, isPublic: f.isPublic.checked }) });
+        await loadWorkspace(false);
+        $('serverSettingsTitle').textContent = `${f.name.value} settings`;
+        showToast('Server updated.');
+    }));
+
+    $('ssChannels').addEventListener('click', guard(async (e) => {
+        const btn = e.target.closest('[data-delete-channel]');
+        if (!btn || !confirm(`Delete #${btn.dataset.name} and all its messages? This can't be undone.`)) return;
+        await api(`/api/channels/${btn.dataset.deleteChannel}`, { method: 'DELETE' });
+        if (state.activeChannel?.id === btn.dataset.deleteChannel) state.activeChannel = null;
+        await loadWorkspace(!state.activeChannel);
+        await refreshServerSettings();
+    }));
+
+    $('ssDeleteServerBtn').addEventListener('click', guard(async () => {
+        const srv = state.workspace.servers.find(s => s.id === ssServerId);
+        if (!confirm(`Delete "${srv.name}" with all its channels and messages? This can't be undone.`)) return;
+        await api(`/api/servers/${ssServerId}`, { method: 'DELETE' });
+        $('serverSettingsDialog').close();
+        if (serverOfChannel(state.activeChannel?.id)?.id === ssServerId) state.activeChannel = null;
+        await loadWorkspace(!state.activeChannel);
+        showToast('Server deleted.');
+    }));
+
+    // ---- Profile ----
+    const openProfile = () => {
+        const f = $('profileForm').elements;
+        f.displayName.value = state.workspace.currentUser.displayName;
+        f.statusText.value = state.workspace.currentUser.statusText || '';
+        $('profileDialog').showModal();
+    };
+    $('openProfileBtn').addEventListener('click', openProfile);
+    $('openProfileBtn').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openProfile(); } });
+    $('profileForm').addEventListener('submit', guard(async (e) => {
+        const f = e.target.elements;
+        const saved = await api('/api/me/profile', { method: 'PUT', body: JSON.stringify({ displayName: f.displayName.value, statusText: f.statusText.value }) });
+        Object.assign(state.workspace.currentUser, saved);
+        renderWorkspace();
+        $('profileDialog').close();
+        showToast('Profile saved.');
     }));
 
     async function addEmoji(form, url) {

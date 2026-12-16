@@ -81,6 +81,8 @@ public sealed record AddMemberRequest(Guid UserId);
 public sealed record SetRoleRequest(string Role);
 public sealed record BanRequest(bool Banned);
 public sealed record SettingsDto(int MaxUploadMb);
+public sealed record UpdateProfileRequest(string DisplayName, string? StatusText);
+public sealed record UpdateServerRequest(string Name, string? Description, bool IsPublic);
 
 public sealed record AttachmentDto(Guid Id, Guid MessageId, string Url, string FileName, string ContentType, long SizeBytes);
 
