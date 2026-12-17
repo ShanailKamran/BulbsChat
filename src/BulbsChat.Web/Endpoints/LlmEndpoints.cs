@@ -102,7 +102,13 @@ public static class LlmEndpoints
                 var json = JsonNode.Parse(await res.Content.ReadAsStringAsync(ct));
                 if (!res.IsSuccessStatusCode)
                     return Results.Json(new { error = json?["error"]?.ToString() ?? $"LLM returned {(int)res.StatusCode}" }, statusCode: 502);
-                return Results.Ok(new { reply = json?["message"]?["content"]?.ToString() ?? "" });
+                return Results.Ok(new
+                {
+                    reply = json?["message"]?["content"]?.ToString() ?? "",
+                    // Ollama's own timings (ns), so the page can show read/write tokens per second
+                    prompt_eval_count = json?["prompt_eval_count"], prompt_eval_duration = json?["prompt_eval_duration"],
+                    eval_count = json?["eval_count"], eval_duration = json?["eval_duration"]
+                });
             }
             catch (HttpRequestException)
             {
@@ -339,7 +345,9 @@ public static class LlmEndpoints
           .llm-msg.err{border-color:var(--danger);color:var(--hot)}
           .composer textarea{flex:1;min-width:0;padding:.65rem .9rem;min-height:44px;max-height:30svh;border-radius:10px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);font:inherit;resize:vertical}
           .llm-top nav{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap}
-          .llm-top a{color:var(--muted);text-decoration:none;font-size:.9rem}.llm-top a:hover,.llm-top a.here{color:var(--text)}
+          .llm-top a:not(.btn){color:var(--muted);text-decoration:none;font-size:.9rem}
+          .llm-top a.btn{text-decoration:none;font-weight:700}
+          .speed{color:var(--muted);font-size:.75rem;margin-top:.3rem;font-variant-numeric:tabular-nums}.llm-top a:hover,.llm-top a.here{color:var(--text)}
           .pc-bar{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;justify-content:flex-end;font-size:.8rem;color:var(--muted)}
           .pc-light{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--no-data);margin-right:.35rem;vertical-align:middle}
           .pc-light.on{background:var(--success);box-shadow:0 0 6px var(--success)}.pc-light.warn{background:var(--accent)}
@@ -380,7 +388,7 @@ public static class LlmEndpoints
             .llm-tab{width:auto;flex-shrink:0}
           }
         </style>
-        <header class="llm-top"><nav>{{SideBtn}}<strong>{{WebUtility.HtmlEncode(model)}}</strong><a href="/llm/models">Models</a></nav>
+        <header class="llm-top"><nav>{{SideBtn}}<strong>{{WebUtility.HtmlEncode(model)}}</strong><a href="/llm/models" class="btn btn-sm btn-primary">Models →</a></nav>
           <div class="pc-bar">{{PcBar}}<button type="button" class="btn btn-sm btn-ghost" id="clearBtn">New chat</button></div></header>
         <div class="llm-shell">
           <nav class="llm-tabs" id="tabs" aria-label="Chats"></nav>
@@ -474,6 +482,7 @@ public static class LlmEndpoints
               const body = await res.json().catch(() => ({}));
               if (!res.ok) throw new Error(body.error || ('Error ' + res.status));
               out.textContent = body.reply; history.push({ role: 'assistant', content: body.reply });
+              window.showSpeed?.(body, out.parentElement);
               myLog.push({ who: 'Model', text: body.reply });
             } catch (err) { out.textContent = err.message; out.parentElement.classList.add('err'); history.pop(); myLog.pop(); }
             finally { send.disabled = false; input.focus(); }
@@ -487,7 +496,7 @@ public static class LlmEndpoints
         """;
 
     // Top-right light + usage, shared by both pages. window.onPcStatus lets a page react to each poll.
-    private const string PcBar = """<span><span class="pc-light" id="pcLight"></span><span id="pcLabel">Checking…</span></span><span class="pc-stats" id="pcStats"></span>""";
+    private const string PcBar = """<span><span class="pc-light" id="pcLight"></span><span id="pcLabel">Checking…</span></span><span class="pc-stats" id="pcStats"></span><span class="pc-stats" id="pcSpeed" title="Last reply: read = prompt processing, write = generation"></span>""";
 
     private const string SideBtn = """<button type="button" class="side-btn" id="sideBtn" aria-label="Show or hide the side panel" aria-pressed="true">☰</button>""";
 
@@ -502,6 +511,15 @@ public static class LlmEndpoints
         (() => {
           const light = document.getElementById('pcLight'), label = document.getElementById('pcLabel'), out = document.getElementById('pcStats');
           const gb = mb => (mb / 1024).toFixed(1);
+          // Ollama reports counts and nanoseconds; tokens/s = count / (ns / 1e9). Shown under the reply and in the bar.
+          const tps = (n, ns) => n > 0 && ns > 0 ? n / (ns / 1e9) : null;
+          window.showSpeed = (r, bubble) => {
+            const read = tps(r.prompt_eval_count, r.prompt_eval_duration), write = tps(r.eval_count, r.eval_duration);
+            if (write == null) return;
+            const text = (read != null ? `Read ${Math.round(read)} tok/s  ·  ` : '') + `Write ${write.toFixed(1)} tok/s  ·  ${r.eval_count} tokens`;
+            document.getElementById('pcSpeed').textContent = (read != null ? `Read ${Math.round(read)} · ` : '') + `Write ${write.toFixed(1)} tok/s`;
+            if (bubble) { const d = document.createElement('div'); d.className = 'speed'; d.textContent = text; bubble.append(d); }
+          };
           async function tick() {
             let s = null;
             try {
@@ -536,7 +554,7 @@ public static class LlmEndpoints
           .chat-head{display:flex;justify-content:space-between;align-items:center;padding:.6rem 1rem;border-bottom:1px solid var(--border)}
           @media (max-width:768px){.mdl-shell{grid-template-columns:1fr;grid-template-rows:minmax(0,40svh) 1fr}.mdl-list{border-right:none;border-bottom:1px solid var(--border)}}
         </style>
-        <header class="llm-top"><nav>__SIDEBTN__<strong>Models</strong><a href="/llm/">Talks</a></nav>
+        <header class="llm-top"><nav>__SIDEBTN__<strong>Models</strong><a href="/llm/" class="btn btn-sm btn-ghost">Talks</a></nav>
           <div class="pc-bar">__PCBAR__</div></header>
         <div class="mdl-shell">
           <section class="mdl-list" id="models" aria-label="Models on the PC"><p class="muted">Loading models…</p></section>
@@ -671,6 +689,7 @@ public static class LlmEndpoints
                   const j = JSON.parse(line);
                   if (j.error) throw new Error(j.error);
                   if (j.message?.content) { reply += j.message.content; out.textContent = reply; log.scrollTop = log.scrollHeight; }
+                  if (j.done) window.showSpeed?.(j, out.parentElement);
                 }
               }
               if (model === current) history.push({ role: 'assistant', content: reply });
