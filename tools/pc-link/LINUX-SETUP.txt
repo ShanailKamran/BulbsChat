@@ -1,0 +1,83 @@
+BulbsChat LLM link on CachyOS: run these in order. Replace <T-UUID> in step 6 with the value from step 4.
+Afterwards the /llm/models page works whichever OS the PC is booted into.
+
+--- In Windows, before you reboot into CachyOS ---
+
+1. Turn off Fast Startup/hibernation so Linux can write to the NTFS drives (admin PowerShell):
+   powercfg /h off
+
+2. Copy your SSH key for node2 onto the T: drive so Linux can use it (PowerShell):
+   New-Item -ItemType Directory -Force T:\linux-ssh; Copy-Item $env:USERPROFILE\.ssh\id_ed25519, $env:USERPROFILE\.ssh\id_ed25519.pub T:\linux-ssh\
+
+--- In CachyOS (terminal) ---
+
+3. Install Ollama with CUDA support, Python and SSH:
+   sudo pacman -S --needed ollama-cuda python openssh
+
+4. Find the T: drive's UUID (the NTFS partition labelled "Scam Altman", about 255 GB):
+   lsblk -f
+
+5. Create the folder the T: drive will be mounted on:
+   sudo mkdir -p /mnt/t
+
+6. Mount the T: drive automatically at every boot, owned by you:
+   echo "UUID=<T-UUID> /mnt/t ntfs3 uid=$(id -u),gid=$(id -g),windows_names,nofail 0 0" | sudo tee -a /etc/fstab
+
+7. Mount it now:
+   sudo systemctl daemon-reload && sudo mount /mnt/t
+
+8. Check the models folder is visible (should list "blobs" and "manifests"):
+   ls /mnt/t/ollama/models
+
+9. Check the NVIDIA driver works (should show the RTX 4060 Ti); if "command not found", run: sudo chwd -a   then reboot:
+   nvidia-smi
+
+10. Create the folder for your own background services:
+    mkdir -p ~/.config/systemd/user
+
+11. Create an Ollama service that uses the models on the T: drive:
+    printf '[Unit]\nDescription=Ollama (models on T:)\n\n[Service]\nEnvironment=OLLAMA_MODELS=/mnt/t/ollama/models\nExecStart=/usr/bin/ollama serve\nRestart=always\n\n[Install]\nWantedBy=default.target\n' > ~/.config/systemd/user/ollama.service
+
+12. Start Ollama now and at every login:
+    systemctl --user daemon-reload && systemctl --user enable --now ollama
+
+13. Check Ollama sees all 6 models:
+    ollama list
+
+14. Copy the SSH key from the T: drive into your Linux account with safe permissions:
+    mkdir -p ~/.ssh && cp /mnt/t/linux-ssh/id_ed25519* ~/.ssh/ && chmod 700 ~/.ssh && chmod 600 ~/.ssh/id_ed25519
+
+15. Add the "aurora" shortcut for node2:
+    printf 'Host aurora\n  HostName 192.168.100.101\n  User atlaeheam\n' >> ~/.ssh/config
+
+16. Trust node2's host key:
+    ssh-keyscan 192.168.100.101 >> ~/.ssh/known_hosts
+
+17. Test the login to node2 (should print "ok" with no password prompt):
+    ssh aurora echo ok
+
+18. Delete the key copy from the shared T: drive:
+    shred -u /mnt/t/linux-ssh/id_ed25519 && rm -r /mnt/t/linux-ssh
+
+19. Copy the link scripts to your home folder:
+    mkdir -p ~/bulbschat-pc-link && cp /mnt/t/BulbsChat/tools/pc-link/pc_stats.py /mnt/t/BulbsChat/tools/pc-link/llm-tunnel.sh ~/bulbschat-pc-link/
+
+20. Install the link service (tunnel to node2 + CPU/RAM/VRAM stats):
+    cp /mnt/t/BulbsChat/tools/pc-link/bulbschat-llm-tunnel.service ~/.config/systemd/user/
+
+21. Start the link now and at every login:
+    systemctl --user daemon-reload && systemctl --user enable --now bulbschat-llm-tunnel
+
+22. Keep Ollama and the link running from boot, even before you log in:
+    sudo loginctl enable-linger "$USER"
+
+23. Check the stats agent answers locally:
+    curl -s localhost:11435/stats
+
+24. Check node2 can reach both Ollama and the stats through the tunnel:
+    ssh aurora 'curl -s 127.0.0.1:11434/api/version; echo; curl -s 127.0.0.1:11435/stats'
+
+25. Open the models page; the light should be green and the stats live:
+    xdg-open https://bulbschat.tahaaleem.site/llm/models
+
+If something is off: systemctl --user status ollama bulbschat-llm-tunnel   and   journalctl --user -u bulbschat-llm-tunnel -n 30

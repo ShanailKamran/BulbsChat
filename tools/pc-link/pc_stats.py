@@ -1,11 +1,12 @@
 """Tiny stats server for the LLM PC: CPU, RAM and GPU/VRAM usage as JSON.
 
 Listens on 127.0.0.1:11435 only; node2 reaches it through the reverse SSH tunnel
-(llm-tunnel.ps1). Standard library only. Windows (ctypes) + nvidia-smi.
+(llm-tunnel.ps1 on Windows, llm-tunnel.sh on Linux). Standard library only + nvidia-smi.
 """
 import ctypes
 import json
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,7 +23,25 @@ class _MemStatus(ctypes.Structure):
                 ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
 
 
+WINDOWS = sys.platform == "win32"
+
+
+def parse_proc_stat(text):
+    """(idle, total) jiffies from the aggregate 'cpu' line of /proc/stat; iowait counts as idle."""
+    v = [int(x) for x in text.split("\n", 1)[0].split()[1:]]
+    return v[3] + v[4], sum(v[:8])  # user nice system idle iowait irq softirq steal
+
+
+def parse_meminfo(text):
+    """(used MB, total MB) from /proc/meminfo; 'used' = total - MemAvailable, like Task Manager's in-use."""
+    kb = {k: int(v.split()[0]) for k, v in (line.split(":", 1) for line in text.splitlines() if ":" in line)}
+    return (kb["MemTotal"] - kb["MemAvailable"]) // 1024, kb["MemTotal"] // 1024
+
+
 def _cpu_times():
+    if not WINDOWS:
+        with open("/proc/stat") as f:
+            return parse_proc_stat(f.read())
     idle, kernel, user = (ctypes.c_ulonglong() for _ in range(3))
     ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user))
     return idle.value, kernel.value + user.value  # kernel time includes idle
@@ -48,10 +67,20 @@ def _gpus():
     try:
         out = subprocess.run(
             ["nvidia-smi", "--query-gpu=name,memory.used,memory.total,utilization.gpu", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=5, creationflags=0x08000000)  # CREATE_NO_WINDOW
+            capture_output=True, text=True, timeout=5,
+            creationflags=0x08000000 if WINDOWS else 0)  # CREATE_NO_WINDOW
         return parse_gpus(out.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
         return []
+
+
+def _ram():
+    if not WINDOWS:
+        with open("/proc/meminfo") as f:
+            return parse_meminfo(f.read())
+    mem = _MemStatus(dwLength=ctypes.sizeof(_MemStatus))
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem))
+    return (mem.ullTotalPhys - mem.ullAvailPhys) // 2**20, mem.ullTotalPhys // 2**20
 
 
 def _sample_forever():
@@ -60,12 +89,9 @@ def _sample_forever():
     while True:
         time.sleep(1.5)
         now = _cpu_times()
-        mem = _MemStatus(dwLength=ctypes.sizeof(_MemStatus))
-        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem))
         _stats = {
             "cpuPct": cpu_percent(prev, now),
-            "ramUsedMb": (mem.ullTotalPhys - mem.ullAvailPhys) // 2**20,
-            "ramTotalMb": mem.ullTotalPhys // 2**20,
+            **dict(zip(("ramUsedMb", "ramTotalMb"), _ram())),
             "gpus": _gpus(),
             "at": int(time.time()),
         }
@@ -90,6 +116,8 @@ class _Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     assert cpu_percent((100, 400), (150, 600)) == 75.0
+    assert parse_proc_stat("cpu  10 0 10 70 10 0 0 0 0 0\ncpu0 1 2 3") == (80, 100)
+    assert parse_meminfo("MemTotal: 2097152 kB\nMemFree: 1 kB\nMemAvailable: 1048576 kB\n") == (1024, 2048)
     assert parse_gpus("RTX, 7160, 8188, 8\n") == [{"name": "RTX", "vramUsedMb": 7160, "vramTotalMb": 8188, "utilPct": 8}]
     threading.Thread(target=_sample_forever, daemon=True).start()
     try:

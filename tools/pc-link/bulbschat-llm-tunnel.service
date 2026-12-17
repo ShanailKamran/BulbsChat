@@ -1,0 +1,10 @@
+[Unit]
+Description=BulbsChat LLM link: reverse SSH tunnel + PC stats for node2
+
+[Service]
+ExecStart=/bin/bash %h/bulbschat-pc-link/llm-tunnel.sh
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
