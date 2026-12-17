@@ -70,7 +70,9 @@ curl -H "$H" -X POST $HOST/api/dms -H 'Content-Type: application/json' -d '{"tar
 curl -H "$H" "$HOST/api/channels/$CHANNEL/messages?limit=20"       # read latest messages (dedupe by id)
 curl -H "$H" -X POST $HOST/api/channels/$CHANNEL/messages -H 'Content-Type: application/json' -d '{"content":"hello"}'
 ```
-Private LLM page: `http://<node2-ip>:6969/llm` (404 through any hostname). Needs `Llm__Password`, `Llm__BaseUrl` (an Ollama server, e.g. `http://192.168.100.22:11434`) and `Llm__Model`; 5 password tries per minute per IP.
+Private LLM pages: `/llm` (talks) and `/llm/models`, on the public domain too, behind `Llm__Password` (5 tries per minute per IP). `/llm/models` lists the PC's Ollama models, loads/unloads them and chats with the loaded one (streamed; the conversation lives only in the open tab, nothing is saved). Both pages show a PC on/off light and its CPU, RAM, VRAM and GPU use in the top-right corner.
+
+How node2 reaches the PC: the scheduled task **BulbsChat LLM tunnel** runs `tools/pc-link/llm-tunnel.ps1` at logon (installed copy: `T:\models\gemma-2-2b-abliterated\`). It starts `pc_stats.py` (CPU/RAM/VRAM on 127.0.0.1:11435) and keeps a reverse SSH tunnel so Ollama (11434) and the stats appear only on node2's loopback. Outbound SSH only, no firewall change. Config: `Llm__BaseUrl=http://127.0.0.1:11434`, `Llm__AgentUrl` (default `http://127.0.0.1:11435`), `Llm__Model` for the talks page.
 
 Tokens last 8 hours; on a 401, log in again. Five wrong passwords lock the account for 5 minutes. Agent messages appear live in the web UI.
 

@@ -4,13 +4,15 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using BulbsChat.Web.Services;
 using Microsoft.AspNetCore.DataProtection;
 
 namespace BulbsChat.Web.Endpoints;
 
-// Private LLM chat at http://<ip>:6969/llm. Hidden from the public domain, gated by Llm:Password,
-// and relayed server-side to Ollama (Llm:BaseUrl) so the browser never talks to Ollama directly.
+// Private LLM pages at /llm (talks) and /llm/models (the PC's Ollama models), gated by Llm:Password.
+// Everything is relayed server-side: Ollama (Llm:BaseUrl) and the PC's stats agent (Llm:AgentUrl) are only
+// reachable on node2's loopback through the PC's reverse SSH tunnel (tools/pc-link).
 public static class LlmEndpoints
 {
     private const string CookieName = "llm_gate";
@@ -18,9 +20,7 @@ public static class LlmEndpoints
 
     public static IEndpointRouteBuilder MapLlm(this IEndpointRouteBuilder app)
     {
-        var llm = app.MapGroup("/llm").AddEndpointFilter(async (ctx, next) =>
-            // Only reachable by IP (LAN link), never through a hostname such as the public domain.
-            IPAddress.TryParse(ctx.HttpContext.Request.Host.Host, out _) ? await next(ctx) : Results.NotFound());
+        var llm = app.MapGroup("/llm");
 
         llm.MapGet("/", (HttpContext http, IConfiguration cfg, IDataProtectionProvider dp) =>
             Html(IsUnlocked(http, dp) ? ChatPage(cfg["Llm:Model"] ?? "model") : LoginPage(null)));
@@ -38,6 +38,7 @@ public static class LlmEndpoints
             http.Response.Cookies.Append(CookieName, token, new CookieOptions
             {
                 HttpOnly = true,
+                Secure = http.Request.IsHttps,
                 SameSite = SameSiteMode.Strict,
                 Path = "/llm",
                 MaxAge = Session
@@ -88,14 +89,7 @@ public static class LlmEndpoints
             if (req.Messages is not { Count: > 0 } || req.Messages.Count > 60)
                 return Results.BadRequest(new { error = "Send 1 to 60 messages." });
 
-            var messages = new JsonArray();
-            foreach (var m in req.Messages)
-            {
-                var role = m.Role is "user" or "assistant" or "system" ? m.Role : "user";
-                messages.Add(new JsonObject { ["role"] = role, ["content"] = (m.Content ?? "")[..Math.Min(m.Content?.Length ?? 0, 8000)] });
-            }
-
-            var body = new JsonObject { ["model"] = cfg["Llm:Model"], ["messages"] = messages, ["stream"] = false };
+            var body = new JsonObject { ["model"] = cfg["Llm:Model"], ["messages"] = ToOllama(req.Messages), ["stream"] = false };
             var client = clients.CreateClient();
             client.Timeout = TimeSpan.FromMinutes(3);
             try
@@ -114,7 +108,151 @@ public static class LlmEndpoints
             }
         }).DisableAntiforgery();
 
+        llm.MapGet("/models", (HttpContext http, IDataProtectionProvider dp) =>
+            IsUnlocked(http, dp) ? Html(ModelsPage) : Results.Redirect("/llm/"));
+
+        // PC on/off light, CPU/RAM/VRAM and the models Ollama has in memory; polled every 2 s by both pages.
+        llm.MapGet("/api/status", async (HttpContext http, IDataProtectionProvider dp, IConfiguration cfg,
+            IHttpClientFactory clients, CancellationToken ct) =>
+        {
+            if (!IsUnlocked(http, dp)) return Results.Unauthorized();
+            var client = clients.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(3);
+            var stats = GetJson(client, $"{AgentUrl(cfg)}/stats", ct);
+            var ps = GetJson(client, $"{OllamaUrl(cfg)}/api/ps", ct);
+            await Task.WhenAll(stats, ps);
+            return Results.Ok(new
+            {
+                online = stats.Result is not null || ps.Result is not null,
+                ollama = ps.Result is not null,
+                stats = stats.Result,
+                loaded = ps.Result?["models"]
+            });
+        });
+
+        llm.MapGet("/api/models", async (HttpContext http, IDataProtectionProvider dp, IConfiguration cfg,
+            IHttpClientFactory clients, CancellationToken ct) =>
+        {
+            if (!IsUnlocked(http, dp)) return Results.Unauthorized();
+            var client = clients.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(5);
+            var tags = await GetJson(client, $"{OllamaUrl(cfg)}/api/tags", ct);
+            return tags is null
+                ? Results.Json(new { error = "The PC is off or Ollama is not running." }, statusCode: 503)
+                : Results.Ok(tags["models"]);
+        });
+
+        // Load = an empty generate with a keep-alive; unload = keep_alive 0 (Ollama's own API for both).
+        llm.MapPost("/api/load", (HttpContext http, ModelRequest req, IDataProtectionProvider dp, IConfiguration cfg,
+            IHttpClientFactory clients, CancellationToken ct) => SetLoaded(http, dp, cfg, clients, req.Model, "30m", ct)).DisableAntiforgery();
+        llm.MapPost("/api/unload", (HttpContext http, ModelRequest req, IDataProtectionProvider dp, IConfiguration cfg,
+            IHttpClientFactory clients, CancellationToken ct) => SetLoaded(http, dp, cfg, clients, req.Model, 0, ct)).DisableAntiforgery();
+
+        // Streams Ollama's NDJSON reply straight to the browser. Nothing is stored: the page holds the conversation.
+        llm.MapPost("/api/chat", async (HttpContext http, ModelChatRequest req, IDataProtectionProvider dp,
+            IConfiguration cfg, IHttpClientFactory clients, CancellationToken ct) =>
+        {
+            if (!IsUnlocked(http, dp)) { await Results.Unauthorized().ExecuteAsync(http); return; }
+            if (!ValidModel(req.Model) || req.Messages is not { Count: > 0 } || req.Messages.Count > 60)
+            {
+                await Results.BadRequest(new { error = "Pick a model and send 1 to 60 messages." }).ExecuteAsync(http);
+                return;
+            }
+
+            var body = new JsonObject
+            {
+                ["model"] = req.Model, ["messages"] = ToOllama(req.Messages), ["stream"] = true, ["keep_alive"] = "30m"
+            };
+            var client = clients.CreateClient();
+            client.Timeout = Timeout.InfiniteTimeSpan; // big models on CPU can take minutes; the browser can cancel
+            using var msg = new HttpRequestMessage(HttpMethod.Post, $"{OllamaUrl(cfg)}/api/chat")
+            {
+                Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json")
+            };
+            HttpResponseMessage res;
+            try { res = await client.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, ct); }
+            catch (HttpRequestException)
+            {
+                await Results.Json(new { error = "The PC is off or Ollama is not running." }, statusCode: 503).ExecuteAsync(http);
+                return;
+            }
+            using (res)
+            {
+                if (!res.IsSuccessStatusCode)
+                {
+                    var err = JsonNode.Parse(await res.Content.ReadAsStringAsync(ct))?["error"]?.ToString();
+                    await Results.Json(new { error = err ?? $"Ollama returned {(int)res.StatusCode}" }, statusCode: 502).ExecuteAsync(http);
+                    return;
+                }
+                http.Response.ContentType = "application/x-ndjson";
+                http.Response.Headers.CacheControl = "no-store";
+                http.Response.Headers["X-Accel-Buffering"] = "no";
+                await using var stream = await res.Content.ReadAsStreamAsync(ct);
+                var buf = new byte[4096];
+                int n;
+                while ((n = await stream.ReadAsync(buf, ct)) > 0)
+                {
+                    await http.Response.Body.WriteAsync(buf.AsMemory(0, n), ct);
+                    await http.Response.Body.FlushAsync(ct);
+                }
+            }
+        }).DisableAntiforgery();
+
         return app;
+    }
+
+    public sealed record ModelRequest(string? Model);
+    public sealed record ModelChatRequest(string? Model, List<LlmMessage>? Messages);
+
+    private static readonly Regex ModelName = new(@"^[A-Za-z0-9._:/-]{1,100}$", RegexOptions.CultureInvariant);
+    private static bool ValidModel(string? m) => m is not null && ModelName.IsMatch(m);
+    private static string OllamaUrl(IConfiguration cfg) => (cfg["Llm:BaseUrl"] ?? "http://127.0.0.1:11434").TrimEnd('/');
+    private static string AgentUrl(IConfiguration cfg) => (cfg["Llm:AgentUrl"] ?? "http://127.0.0.1:11435").TrimEnd('/');
+
+    private static JsonArray ToOllama(List<LlmMessage> msgs)
+    {
+        var messages = new JsonArray();
+        foreach (var m in msgs)
+        {
+            var role = m.Role is "user" or "assistant" or "system" ? m.Role : "user";
+            messages.Add(new JsonObject { ["role"] = role, ["content"] = (m.Content ?? "")[..Math.Min(m.Content?.Length ?? 0, 8000)] });
+        }
+        return messages;
+    }
+
+    private static async Task<JsonNode?> GetJson(HttpClient client, string url, CancellationToken ct)
+    {
+        try
+        {
+            using var res = await client.GetAsync(url, ct);
+            return res.IsSuccessStatusCode ? JsonNode.Parse(await res.Content.ReadAsStringAsync(ct)) : null;
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<IResult> SetLoaded(HttpContext http, IDataProtectionProvider dp, IConfiguration cfg,
+        IHttpClientFactory clients, string? model, JsonNode keepAlive, CancellationToken ct)
+    {
+        if (!IsUnlocked(http, dp)) return Results.Unauthorized();
+        if (!ValidModel(model)) return Results.BadRequest(new { error = "Unknown model." });
+        var client = clients.CreateClient();
+        client.Timeout = TimeSpan.FromMinutes(10); // a 35 GB model spills into RAM and loads slowly
+        try
+        {
+            var body = new JsonObject { ["model"] = model, ["keep_alive"] = keepAlive, ["stream"] = false };
+            using var res = await client.PostAsync($"{OllamaUrl(cfg)}/api/generate",
+                new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"), ct);
+            if (res.IsSuccessStatusCode) return Results.Ok(new { ok = true });
+            var err = JsonNode.Parse(await res.Content.ReadAsStringAsync(ct))?["error"]?.ToString();
+            return Results.Json(new { error = err ?? $"Ollama returned {(int)res.StatusCode}" }, statusCode: 502);
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            return Results.Json(new { error = "The PC is off, or loading took over 10 minutes." }, statusCode: 503);
+        }
     }
 
     public sealed record LlmMessage(string Role, string? Content);
@@ -154,6 +292,12 @@ public static class LlmEndpoints
           .llm-msg.user .who{color:var(--accent)}
           .llm-msg.err{border-color:var(--danger);color:var(--hot)}
           .composer textarea{flex:1;min-width:0;padding:.65rem .9rem;min-height:44px;max-height:30svh;border-radius:10px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);font:inherit;resize:vertical}
+          .llm-top nav{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap}
+          .llm-top a{color:var(--muted);text-decoration:none;font-size:.9rem}.llm-top a:hover,.llm-top a.here{color:var(--text)}
+          .pc-bar{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;justify-content:flex-end;font-size:.8rem;color:var(--muted)}
+          .pc-light{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--no-data);margin-right:.35rem;vertical-align:middle}
+          .pc-light.on{background:var(--success);box-shadow:0 0 6px var(--success)}.pc-light.warn{background:var(--accent)}
+          .pc-stats{font-variant-numeric:tabular-nums}
         </style></head><body>
         """;
 
@@ -186,8 +330,8 @@ public static class LlmEndpoints
             .llm-tab{width:auto;flex-shrink:0}
           }
         </style>
-        <header class="llm-top"><strong>{{WebUtility.HtmlEncode(model)}}</strong>
-          <button type="button" class="btn btn-sm btn-ghost" id="clearBtn">New chat</button></header>
+        <header class="llm-top"><nav><strong>{{WebUtility.HtmlEncode(model)}}</strong><a href="/llm/models">Models</a></nav>
+          <div class="pc-bar">{{PcBar}}<button type="button" class="btn btn-sm btn-ghost" id="clearBtn">New chat</button></div></header>
         <div class="llm-shell">
           <nav class="llm-tabs" id="tabs" aria-label="Chats"></nav>
           <section class="llm-pane">
@@ -289,6 +433,188 @@ public static class LlmEndpoints
           refreshTalks();
           setInterval(() => refreshTalks().catch(() => {}), 5000);
         })();
-        </script></body></html>
+        </script>{{PcBarScript}}</body></html>
         """;
+
+    // Top-right light + usage, shared by both pages. window.onPcStatus lets a page react to each poll.
+    private const string PcBar = """<span><span class="pc-light" id="pcLight"></span><span id="pcLabel">Checking…</span></span><span class="pc-stats" id="pcStats"></span>""";
+
+    private const string PcBarScript = """
+        <script>
+        (() => {
+          const light = document.getElementById('pcLight'), label = document.getElementById('pcLabel'), out = document.getElementById('pcStats');
+          const gb = mb => (mb / 1024).toFixed(1);
+          async function tick() {
+            let s = null;
+            try {
+              const r = await fetch('/llm/api/status');
+              if (r.status === 401) { location.href = '/llm/'; return; }
+              if (r.ok) s = await r.json();
+            } catch { }
+            light.className = 'pc-light' + (s?.online ? (s.ollama ? ' on' : ' warn') : '');
+            label.textContent = !s ? 'No connection' : !s.online ? 'PC off' : s.ollama ? 'PC on' : 'PC on, Ollama off';
+            const st = s?.stats, g = st?.gpus?.[0];
+            out.textContent = !st ? '' : `CPU ${Math.round(st.cpuPct)}%  ·  RAM ${gb(st.ramUsedMb)}/${gb(st.ramTotalMb)} GB`
+              + (g ? `  ·  VRAM ${gb(g.vramUsedMb)}/${gb(g.vramTotalMb)} GB  ·  GPU ${g.utilPct}%` : '');
+            window.onPcStatus?.(s);
+            setTimeout(tick, 2000);
+          }
+          tick();
+        })();
+        </script>
+        """;
+
+    private static readonly string ModelsPage = (Head + """
+        <style>
+          .mdl-shell{flex:1;display:grid;grid-template-columns:340px 1fr;min-height:0}
+          .mdl-list{background:var(--surface);border-right:1px solid var(--border);overflow-y:auto;padding:.75rem;display:flex;flex-direction:column;gap:.6rem}
+          .model{border:1px solid var(--border);border-radius:10px;padding:.7rem .8rem;display:flex;flex-direction:column;gap:.35rem}
+          .model.active{border-color:var(--accent);background:rgba(228,184,27,.08)}
+          .model-top{display:flex;justify-content:space-between;align-items:center;gap:.5rem;word-break:break-all}
+          .model .meta{color:var(--muted);font-size:.8rem}
+          .badge{font-size:.72rem;white-space:nowrap;padding:.1rem .45rem;border-radius:999px;background:rgba(61,214,140,.15);color:var(--success)}
+          .model-actions{display:flex;gap:.4rem;align-items:center}
+          .llm-pane{display:flex;flex-direction:column;min-height:0}
+          .chat-head{display:flex;justify-content:space-between;align-items:center;padding:.6rem 1rem;border-bottom:1px solid var(--border)}
+          @media (max-width:768px){.mdl-shell{grid-template-columns:1fr;grid-template-rows:minmax(0,40svh) 1fr}.mdl-list{border-right:none;border-bottom:1px solid var(--border)}}
+        </style>
+        <header class="llm-top"><nav><strong>Models</strong><a href="/llm/">Talks</a></nav>
+          <div class="pc-bar">__PCBAR__</div></header>
+        <div class="mdl-shell">
+          <section class="mdl-list" id="models" aria-label="Models on the PC"><p class="muted">Loading models…</p></section>
+          <section class="llm-pane">
+            <div class="chat-head"><strong id="chatTitle">Load a model, then chat with it</strong>
+              <button type="button" class="btn btn-sm btn-ghost" id="newBtn" hidden>New chat</button></div>
+            <div class="llm-log" id="log" role="log" aria-live="polite"></div>
+            <form class="composer" id="form">
+              <textarea id="input" rows="1" placeholder="Message" aria-label="Message" required disabled></textarea>
+              <button type="submit" class="btn btn-primary" id="send" disabled>Send</button>
+            </form>
+          </section>
+        </div>
+        <script>
+        (() => {
+          const $ = id => document.getElementById(id);
+          const list = $('models'), log = $('log'), form = $('form'), input = $('input'), send = $('send');
+          // The conversation lives only in this tab: nothing is saved, a reload or "New chat" forgets it.
+          let models = [], loaded = new Map(), loadedKey = '', current = null, history = [], wasOnline = false;
+          const pending = new Set();
+          const size = b => b >= 2 ** 30 ? (b / 2 ** 30).toFixed(1) + ' GB' : Math.round(b / 2 ** 20) + ' MB';
+          const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+          async function call(path, body) {
+            const r = await fetch('/llm/api/' + path, body === undefined ? {} :
+              { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            if (r.status === 401) { location.href = '/llm/'; throw new Error('Locked'); }
+            return r;
+          }
+
+          async function loadModels() {
+            try {
+              const r = await call('models');
+              const b = await r.json();
+              models = r.ok ? b.sort((a, c) => a.name.localeCompare(c.name)) : [];
+            } catch { models = []; }
+            render();
+          }
+
+          function render() {
+            list.innerHTML = '';
+            if (!models.length) { list.append(el('p', 'muted', 'No models to show. The PC is off or Ollama is not running.')); return; }
+            for (const m of models) {
+              const ld = loaded.get(m.name), d = m.details || {};
+              const card = el('div', 'model' + (current === m.name ? ' active' : ''));
+              const top = el('div', 'model-top');
+              top.append(el('strong', null, m.name));
+              if (ld) top.append(el('span', 'badge', 'Loaded · ' + size(ld.size_vram || 0) + ' VRAM'));
+              card.append(top, el('div', 'meta', [d.parameter_size, d.quantization_level, d.family, size(m.size)].filter(Boolean).join(' · ')));
+              const row = el('div', 'model-actions');
+              if (pending.has(m.name)) row.append(el('span', 'meta', ld ? 'Unloading…' : 'Loading… (big models take a while)'));
+              else if (ld) {
+                const chat = el('button', 'btn btn-sm btn-primary', current === m.name ? 'Chatting' : 'Chat');
+                chat.type = 'button'; chat.disabled = current === m.name; chat.onclick = () => select(m.name);
+                const un = el('button', 'btn btn-sm btn-ghost', 'Unload'); un.type = 'button'; un.onclick = () => act('unload', m.name);
+                row.append(chat, un);
+              } else {
+                const ldb = el('button', 'btn btn-sm', 'Load'); ldb.type = 'button'; ldb.onclick = () => act('load', m.name);
+                row.append(ldb);
+              }
+              card.append(row);
+              list.append(card);
+            }
+          }
+
+          async function act(kind, name) {
+            pending.add(name); render();
+            try {
+              const r = await call(kind, { model: name });
+              const b = await r.json().catch(() => ({}));
+              if (!r.ok) alert(b.error || ('Could not ' + kind + ' ' + name));
+              else if (kind === 'load') { loaded.set(name, loaded.get(name) || {}); select(name); }
+              else { loaded.delete(name); if (current === name) select(null); }
+            } catch { }
+            pending.delete(name); render();
+          }
+
+          function select(name) {
+            current = name; history = []; log.innerHTML = '';
+            $('chatTitle').textContent = name || 'Load a model, then chat with it';
+            $('newBtn').hidden = !name; input.disabled = send.disabled = !name;
+            if (name) input.focus();
+            render();
+          }
+
+          const add = (who, text, cls) => {
+            const d = el('div', 'llm-msg ' + (cls || '')); const t = el('div', null, text);
+            d.append(el('div', 'who', who), t); log.append(d); log.scrollTop = log.scrollHeight; return t;
+          };
+
+          window.onPcStatus = s => {
+            const now = new Map((s?.loaded || []).map(m => [m.name, m]));
+            const key = [...now.keys()].sort().join('|');
+            if (s?.online && !wasOnline) loadModels();
+            wasOnline = !!s?.online;
+            if (key === loadedKey) return;
+            loadedKey = key; loaded = now;
+            if (current && !loaded.has(current) && !pending.has(current)) select(null); // unloaded elsewhere or timed out
+            render();
+          };
+
+          $('newBtn').onclick = () => select(current);
+          input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } });
+          form.addEventListener('submit', async e => {
+            e.preventDefault();
+            const text = input.value.trim(); if (!text || !current) return;
+            const model = current;
+            input.value = ''; send.disabled = true;
+            add('You', text, 'user'); history.push({ role: 'user', content: text });
+            const out = add(model, '…');
+            let reply = '';
+            try {
+              const r = await call('chat', { model, messages: history.slice(-40) });
+              if (!r.ok) { const b = await r.json().catch(() => ({})); throw new Error(b.error || ('Error ' + r.status)); }
+              const reader = r.body.getReader(), dec = new TextDecoder(); let buf = '';
+              for (;;) {
+                const { done, value } = await reader.read(); if (done) break;
+                buf += dec.decode(value, { stream: true });
+                let i;
+                while ((i = buf.indexOf('\n')) >= 0) {
+                  const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+                  if (!line) continue;
+                  const j = JSON.parse(line);
+                  if (j.error) throw new Error(j.error);
+                  if (j.message?.content) { reply += j.message.content; out.textContent = reply; log.scrollTop = log.scrollHeight; }
+                }
+              }
+              if (model === current) history.push({ role: 'assistant', content: reply });
+            } catch (err) {
+              out.textContent = err.message; out.parentElement.classList.add('err');
+              if (model === current) history.pop();
+            } finally { send.disabled = !current; input.focus(); }
+          });
+
+          loadModels();
+        })();
+        </script>__PCSCRIPT__</body></html>
+        """).Replace("__PCBAR__", PcBar).Replace("__PCSCRIPT__", PcBarScript);
 }
