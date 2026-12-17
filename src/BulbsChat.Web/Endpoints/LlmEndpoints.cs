@@ -34,7 +34,8 @@ public static class LlmEndpoints
                     Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(expected)))
                 return Html(LoginPage("Wrong password."), StatusCodes.Status401Unauthorized);
 
-            var token = Protector(dp).Protect(DateTimeOffset.UtcNow.Add(Session).ToUnixTimeSeconds().ToString());
+            // "<expiry>.<id>": the id tells two people with the same password apart for the one-user lease
+            var token = Protector(dp).Protect($"{DateTimeOffset.UtcNow.Add(Session).ToUnixTimeSeconds()}.{Guid.NewGuid():N}");
             http.Response.Cookies.Append(CookieName, token, new CookieOptions
             {
                 HttpOnly = true,
@@ -84,8 +85,9 @@ public static class LlmEndpoints
         llm.MapPost("/chat", async (HttpContext http, LlmChatRequest req, IConfiguration cfg,
             IDataProtectionProvider dp, IHttpClientFactory clients, CancellationToken ct) =>
         {
-            if (!IsUnlocked(http, dp))
+            if (SessionId(http, dp) is not { } sid)
                 return Results.Unauthorized();
+            if (!TryClaim(sid, DateTime.UtcNow)) return Busy();
             if (req.Messages is not { Count: > 0 } || req.Messages.Count > 60)
                 return Results.BadRequest(new { error = "Send 1 to 60 messages." });
 
@@ -112,10 +114,11 @@ public static class LlmEndpoints
             IsUnlocked(http, dp) ? Html(ModelsPage) : Results.Redirect("/llm/"));
 
         // PC on/off light, CPU/RAM/VRAM and the models Ollama has in memory; polled every 2 s by both pages.
-        llm.MapGet("/api/status", async (HttpContext http, IDataProtectionProvider dp, IConfiguration cfg,
+        llm.MapGet("/api/status", async (bool? claim, HttpContext http, IDataProtectionProvider dp, IConfiguration cfg,
             IHttpClientFactory clients, CancellationToken ct) =>
         {
-            if (!IsUnlocked(http, dp)) return Results.Unauthorized();
+            if (SessionId(http, dp) is not { } sid) return Results.Unauthorized();
+            var busy = claim == true ? !TryClaim(sid, DateTime.UtcNow) : HeldByOther(sid, DateTime.UtcNow);
             var client = clients.CreateClient();
             client.Timeout = TimeSpan.FromSeconds(3);
             var stats = GetJson(client, $"{AgentUrl(cfg)}/stats", ct);
@@ -123,6 +126,7 @@ public static class LlmEndpoints
             await Task.WhenAll(stats, ps);
             return Results.Ok(new
             {
+                busy,
                 online = stats.Result is not null || ps.Result is not null,
                 ollama = ps.Result is not null,
                 stats = stats.Result,
@@ -142,6 +146,12 @@ public static class LlmEndpoints
                 : Results.Ok(tags["models"]);
         });
 
+        llm.MapPost("/api/release", (HttpContext http, IDataProtectionProvider dp) =>
+        {
+            if (SessionId(http, dp) is { } sid) Release(sid);
+            return Results.NoContent();
+        }).DisableAntiforgery();
+
         // Load = an empty generate with a keep-alive; unload = keep_alive 0 (Ollama's own API for both).
         llm.MapPost("/api/load", (HttpContext http, ModelRequest req, IDataProtectionProvider dp, IConfiguration cfg,
             IHttpClientFactory clients, CancellationToken ct) => SetLoaded(http, dp, cfg, clients, req.Model, "30m", ct)).DisableAntiforgery();
@@ -152,7 +162,8 @@ public static class LlmEndpoints
         llm.MapPost("/api/chat", async (HttpContext http, ModelChatRequest req, IDataProtectionProvider dp,
             IConfiguration cfg, IHttpClientFactory clients, CancellationToken ct) =>
         {
-            if (!IsUnlocked(http, dp)) { await Results.Unauthorized().ExecuteAsync(http); return; }
+            if (SessionId(http, dp) is not { } sid) { await Results.Unauthorized().ExecuteAsync(http); return; }
+            if (!TryClaim(sid, DateTime.UtcNow)) { await Busy().ExecuteAsync(http); return; }
             if (!ValidModel(req.Model) || req.Messages is not { Count: > 0 } || req.Messages.Count > 60)
             {
                 await Results.BadRequest(new { error = "Pick a model and send 1 to 60 messages." }).ExecuteAsync(http);
@@ -236,7 +247,8 @@ public static class LlmEndpoints
     private static async Task<IResult> SetLoaded(HttpContext http, IDataProtectionProvider dp, IConfiguration cfg,
         IHttpClientFactory clients, string? model, JsonNode keepAlive, CancellationToken ct)
     {
-        if (!IsUnlocked(http, dp)) return Results.Unauthorized();
+        if (SessionId(http, dp) is not { } sid) return Results.Unauthorized();
+        if (!TryClaim(sid, DateTime.UtcNow)) return Busy();
         if (!ValidModel(model)) return Results.BadRequest(new { error = "Unknown model." });
         var client = clients.CreateClient();
         client.Timeout = TimeSpan.FromMinutes(10); // a 35 GB model spills into RAM and loads slowly
@@ -260,19 +272,53 @@ public static class LlmEndpoints
 
     private static IDataProtector Protector(IDataProtectionProvider dp) => dp.CreateProtector("BulbsChat.LlmGate");
 
-    private static bool IsUnlocked(HttpContext http, IDataProtectionProvider dp)
+    private static bool IsUnlocked(HttpContext http, IDataProtectionProvider dp) => SessionId(http, dp) is not null;
+
+    private static string? SessionId(HttpContext http, IDataProtectionProvider dp)
     {
-        if (!http.Request.Cookies.TryGetValue(CookieName, out var token)) return false;
+        if (!http.Request.Cookies.TryGetValue(CookieName, out var token)) return null;
         try
         {
-            return long.TryParse(Protector(dp).Unprotect(token), out var exp)
-                && DateTimeOffset.FromUnixTimeSeconds(exp) > DateTimeOffset.UtcNow;
+            var parts = Protector(dp).Unprotect(token).Split('.');
+            return parts.Length == 2 && long.TryParse(parts[0], out var exp)
+                && DateTimeOffset.FromUnixTimeSeconds(exp) > DateTimeOffset.UtcNow ? parts[1] : null;
         }
         catch (CryptographicException)
         {
-            return false;
+            return null;
         }
     }
+
+    // One person uses the PC's LLM at a time, first come first served. The holder's open Models page renews the
+    // lease every 2 s; it frees when they leave (beacon) or 20 s after their tab goes away.
+    // shortcut: in-memory, so it assumes one app instance; move to the DB if the app is ever scaled out.
+    private static readonly Lock LeaseGate = new();
+    private static string? _leaseHolder;
+    private static DateTime _leaseUntil;
+
+    internal static bool TryClaim(string sid, DateTime now)
+    {
+        lock (LeaseGate)
+        {
+            if (_leaseHolder is not null && _leaseHolder != sid && _leaseUntil > now) return false;
+            _leaseHolder = sid;
+            _leaseUntil = now.AddSeconds(20);
+            return true;
+        }
+    }
+
+    internal static bool HeldByOther(string sid, DateTime now)
+    {
+        lock (LeaseGate) return _leaseHolder is not null && _leaseHolder != sid && _leaseUntil > now;
+    }
+
+    internal static void Release(string sid)
+    {
+        lock (LeaseGate) if (_leaseHolder == sid) _leaseHolder = null;
+    }
+
+    private static IResult Busy() =>
+        Results.Json(new { error = "Someone else is using the LLM right now. Try again when they leave." }, statusCode: StatusCodes.Status423Locked);
 
     private static IResult Html(string html, int status = 200) =>
         Results.Content(html, "text/html; charset=utf-8", Encoding.UTF8, status);
@@ -298,6 +344,10 @@ public static class LlmEndpoints
           .pc-light{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--no-data);margin-right:.35rem;vertical-align:middle}
           .pc-light.on{background:var(--success);box-shadow:0 0 6px var(--success)}.pc-light.warn{background:var(--accent)}
           .pc-stats{font-variant-numeric:tabular-nums}
+          .side-btn{background:none;border:1px solid var(--border);color:var(--text);border-radius:8px;min-width:36px;min-height:32px;cursor:pointer;font-size:1rem}
+          body.side-off .llm-tabs,body.side-off .mdl-list{display:none}
+          body.side-off .llm-shell,body.side-off .mdl-shell{grid-template-columns:1fr;grid-template-rows:1fr}
+          .busy-note{margin:.75rem 1rem 0;padding:.6rem .8rem;border-radius:8px;border:1px solid var(--accent);background:rgba(228,184,27,.1)}
         </style></head><body>
         """;
 
@@ -330,7 +380,7 @@ public static class LlmEndpoints
             .llm-tab{width:auto;flex-shrink:0}
           }
         </style>
-        <header class="llm-top"><nav><strong>{{WebUtility.HtmlEncode(model)}}</strong><a href="/llm/models">Models</a></nav>
+        <header class="llm-top"><nav>{{SideBtn}}<strong>{{WebUtility.HtmlEncode(model)}}</strong><a href="/llm/models">Models</a></nav>
           <div class="pc-bar">{{PcBar}}<button type="button" class="btn btn-sm btn-ghost" id="clearBtn">New chat</button></div></header>
         <div class="llm-shell">
           <nav class="llm-tabs" id="tabs" aria-label="Chats"></nav>
@@ -439,15 +489,23 @@ public static class LlmEndpoints
     // Top-right light + usage, shared by both pages. window.onPcStatus lets a page react to each poll.
     private const string PcBar = """<span><span class="pc-light" id="pcLight"></span><span id="pcLabel">Checking…</span></span><span class="pc-stats" id="pcStats"></span>""";
 
+    private const string SideBtn = """<button type="button" class="side-btn" id="sideBtn" aria-label="Show or hide the side panel" aria-pressed="true">☰</button>""";
+
     private const string PcBarScript = """
         <script>
+        (() => {
+          const side = document.getElementById('sideBtn');
+          const setSide = off => { document.body.classList.toggle('side-off', off); side.setAttribute('aria-pressed', String(!off)); localStorage.setItem('llmSideOff', off ? '1' : ''); };
+          setSide(!!localStorage.getItem('llmSideOff'));
+          side.onclick = () => setSide(!document.body.classList.contains('side-off'));
+        })();
         (() => {
           const light = document.getElementById('pcLight'), label = document.getElementById('pcLabel'), out = document.getElementById('pcStats');
           const gb = mb => (mb / 1024).toFixed(1);
           async function tick() {
             let s = null;
             try {
-              const r = await fetch('/llm/api/status');
+              const r = await fetch('/llm/api/status' + (window.claimLlm ? '?claim=true' : ''));
               if (r.status === 401) { location.href = '/llm/'; return; }
               if (r.ok) s = await r.json();
             } catch { }
@@ -478,13 +536,14 @@ public static class LlmEndpoints
           .chat-head{display:flex;justify-content:space-between;align-items:center;padding:.6rem 1rem;border-bottom:1px solid var(--border)}
           @media (max-width:768px){.mdl-shell{grid-template-columns:1fr;grid-template-rows:minmax(0,40svh) 1fr}.mdl-list{border-right:none;border-bottom:1px solid var(--border)}}
         </style>
-        <header class="llm-top"><nav><strong>Models</strong><a href="/llm/">Talks</a></nav>
+        <header class="llm-top"><nav>__SIDEBTN__<strong>Models</strong><a href="/llm/">Talks</a></nav>
           <div class="pc-bar">__PCBAR__</div></header>
         <div class="mdl-shell">
           <section class="mdl-list" id="models" aria-label="Models on the PC"><p class="muted">Loading models…</p></section>
           <section class="llm-pane">
             <div class="chat-head"><strong id="chatTitle">Load a model, then chat with it</strong>
               <button type="button" class="btn btn-sm btn-ghost" id="newBtn" hidden>New chat</button></div>
+            <div class="busy-note" id="busyNote" role="status" hidden>Someone else is using the LLM right now. It frees up when they leave this page; you'll get it automatically.</div>
             <div class="llm-log" id="log" role="log" aria-live="polite"></div>
             <form class="composer" id="form">
               <textarea id="input" rows="1" placeholder="Message" aria-label="Message" required disabled></textarea>
@@ -497,7 +556,9 @@ public static class LlmEndpoints
           const $ = id => document.getElementById(id);
           const list = $('models'), log = $('log'), form = $('form'), input = $('input'), send = $('send');
           // The conversation lives only in this tab: nothing is saved, a reload or "New chat" forgets it.
-          let models = [], loaded = new Map(), loadedKey = '', current = null, history = [], wasOnline = false;
+          let models = [], loaded = new Map(), loadedKey = '', current = null, history = [], wasOnline = false, busy = false;
+          window.claimLlm = true; // this page asks for the one-user lease on every status poll
+          addEventListener('pagehide', () => navigator.sendBeacon('/llm/api/release'));
           const pending = new Set();
           const size = b => b >= 2 ** 30 ? (b / 2 ** 30).toFixed(1) + ' GB' : Math.round(b / 2 ** 20) + ' MB';
           const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -529,7 +590,8 @@ public static class LlmEndpoints
               if (ld) top.append(el('span', 'badge', 'Loaded · ' + size(ld.size_vram || 0) + ' VRAM'));
               card.append(top, el('div', 'meta', [d.parameter_size, d.quantization_level, d.family, size(m.size)].filter(Boolean).join(' · ')));
               const row = el('div', 'model-actions');
-              if (pending.has(m.name)) row.append(el('span', 'meta', ld ? 'Unloading…' : 'Loading… (big models take a while)'));
+              if (busy) row.append(el('span', 'meta', 'In use by someone else'));
+              else if (pending.has(m.name)) row.append(el('span', 'meta', ld ? 'Unloading…' : 'Loading… (big models take a while)'));
               else if (ld) {
                 const chat = el('button', 'btn btn-sm btn-primary', current === m.name ? 'Chatting' : 'Chat');
                 chat.type = 'button'; chat.disabled = current === m.name; chat.onclick = () => select(m.name);
@@ -559,7 +621,7 @@ public static class LlmEndpoints
           function select(name) {
             current = name; history = []; log.innerHTML = '';
             $('chatTitle').textContent = name || 'Load a model, then chat with it';
-            $('newBtn').hidden = !name; input.disabled = send.disabled = !name;
+            $('newBtn').hidden = !name; input.disabled = send.disabled = !name || busy;
             if (name) input.focus();
             render();
           }
@@ -570,6 +632,11 @@ public static class LlmEndpoints
           };
 
           window.onPcStatus = s => {
+            const nowBusy = !!s?.busy;
+            if (nowBusy !== busy) {
+              busy = nowBusy; $('busyNote').hidden = !busy;
+              if (busy) select(null); else render();
+            }
             const now = new Map((s?.loaded || []).map(m => [m.name, m]));
             const key = [...now.keys()].sort().join('|');
             if (s?.online && !wasOnline) loadModels();
@@ -616,5 +683,5 @@ public static class LlmEndpoints
           loadModels();
         })();
         </script>__PCSCRIPT__</body></html>
-        """).Replace("__PCBAR__", PcBar).Replace("__PCSCRIPT__", PcBarScript);
+        """).Replace("__PCBAR__", PcBar).Replace("__SIDEBTN__", SideBtn).Replace("__PCSCRIPT__", PcBarScript);
 }
