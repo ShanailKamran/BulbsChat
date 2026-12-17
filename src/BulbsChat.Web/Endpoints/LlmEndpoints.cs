@@ -250,6 +250,34 @@ public static class LlmEndpoints
         }
     }
 
+    // A model needs its file size (+1 GB for context) in free RAM + VRAM; models Ollama already holds count as free,
+    // since it unloads them to make room. Loading past that pages to disk and can freeze the PC (the 35 GB model).
+    public static string? CheckMemory(long modelBytes, long freeRamMb, long freeVramMb, long loadedBytes)
+    {
+        var needGb = modelBytes / 1e9 + 1;
+        var freeGb = (freeRamMb + freeVramMb) * 1048576 / 1e9 + loadedBytes / 1e9;
+        return needGb <= freeGb ? null
+            : $"Not enough free memory: this model needs about {needGb:0} GB of RAM + VRAM and {freeGb:0} GB is free. Close programs on the PC and try again.";
+    }
+
+    private static async Task<string?> MemoryShortfall(HttpClient client, IConfiguration cfg, string model, CancellationToken ct)
+    {
+        var tags = GetJson(client, $"{OllamaUrl(cfg)}/api/tags", ct);
+        var ps = GetJson(client, $"{OllamaUrl(cfg)}/api/ps", ct);
+        var stats = GetJson(client, $"{AgentUrl(cfg)}/stats", ct);
+        await Task.WhenAll(tags, ps, stats);
+        var loaded = ps.Result?["models"]?.AsArray() ?? [];
+        if (loaded.Any(m => m?["name"]?.ToString() == model)) return null;
+        var size = tags.Result?["models"]?.AsArray().FirstOrDefault(m => m?["name"]?.ToString() == model)?["size"]?.GetValue<long>();
+        var st = stats.Result;
+        if (size is null || st is null) return null; // can't measure (stats agent down): let Ollama decide
+        var gpu = st["gpus"]?.AsArray().FirstOrDefault();
+        return CheckMemory(size.Value,
+            st["ramTotalMb"]!.GetValue<long>() - st["ramUsedMb"]!.GetValue<long>(),
+            gpu is null ? 0 : gpu["vramTotalMb"]!.GetValue<long>() - gpu["vramUsedMb"]!.GetValue<long>(),
+            loaded.Sum(m => m?["size"]?.GetValue<long>() ?? 0));
+    }
+
     private static async Task<IResult> SetLoaded(HttpContext http, IDataProtectionProvider dp, IConfiguration cfg,
         IHttpClientFactory clients, string? model, JsonNode keepAlive, CancellationToken ct)
     {
@@ -260,6 +288,8 @@ public static class LlmEndpoints
         client.Timeout = TimeSpan.FromMinutes(10); // a 35 GB model spills into RAM and loads slowly
         try
         {
+            if (keepAlive.GetValueKind() != JsonValueKind.Number && await MemoryShortfall(client, cfg, model!, ct) is { } why)
+                return Results.Json(new { error = why }, statusCode: StatusCodes.Status409Conflict);
             var body = new JsonObject { ["model"] = model, ["keep_alive"] = keepAlive, ["stream"] = false };
             using var res = await client.PostAsync($"{OllamaUrl(cfg)}/api/generate",
                 new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"), ct);
@@ -548,6 +578,8 @@ public static class LlmEndpoints
           .model.active{border-color:var(--accent);background:rgba(228,184,27,.08)}
           .model-top{display:flex;justify-content:space-between;align-items:center;gap:.5rem;word-break:break-all}
           .model .meta{color:var(--muted);font-size:.8rem}
+          .model .bench{font-size:.8rem;font-variant-numeric:tabular-nums}
+          .model .warn{font-size:.78rem;color:var(--accent);border-left:3px solid var(--accent);padding-left:.5rem}
           .badge{font-size:.72rem;white-space:nowrap;padding:.1rem .45rem;border-radius:999px;background:rgba(61,214,140,.15);color:var(--success)}
           .model-actions{display:flex;gap:.4rem;align-items:center}
           .llm-pane{display:flex;flex-direction:column;min-height:0}
@@ -578,6 +610,15 @@ public static class LlmEndpoints
           window.claimLlm = true; // this page asks for the one-user lease on every status poll
           addEventListener('pagehide', () => navigator.sendBeacon('/llm/api/release'));
           const pending = new Set();
+          // Measured on the PC (RTX 4060 Ti 8 GB, 32 GB RAM): read = prompt tokens/s, write = generated tokens/s.
+          const BENCH = {
+            'deepseek-coder-v2-lite-8k:latest': ['1662', '24–30'],
+            'deepseek-coder-v2:16b-lite-instruct-q4_0': ['853', '23–31'],
+            'gemma2-2b-abliterated:latest': ['3877', '91–97'],
+            'qwen3-4b-local:latest': ['9672', '67–76'],
+            'qwen3-8b-local:latest': ['1311', '48.7'],
+          };
+          const HEAVY = new Set(['qwen4-35b-a3b-local:latest']);
           const size = b => b >= 2 ** 30 ? (b / 2 ** 30).toFixed(1) + ' GB' : Math.round(b / 2 ** 20) + ' MB';
           const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
@@ -607,6 +648,11 @@ public static class LlmEndpoints
               top.append(el('strong', null, m.name));
               if (ld) top.append(el('span', 'badge', 'Loaded · ' + size(ld.size_vram || 0) + ' VRAM'));
               card.append(top, el('div', 'meta', [d.parameter_size, d.quantization_level, d.family, size(m.size)].filter(Boolean).join(' · ')));
+              const b = BENCH[m.name];
+              card.append(el('div', b ? 'bench' : 'meta', b ? `Read ${b[0]} tok/s  ·  Write ${b[1]} tok/s` : 'Speed not measured yet'));
+              if (HEAVY.has(m.name)) card.append(el('div', 'warn',
+                `Heavy: ${size(m.size)} is far bigger than the 8 GB GPU, so it runs mostly on the CPU and is slow. `
+                + `It only loads when about ${Math.round(m.size / 1e9 + 1)} GB of RAM + VRAM is free.`));
               const row = el('div', 'model-actions');
               if (busy) row.append(el('span', 'meta', 'In use by someone else'));
               else if (pending.has(m.name)) row.append(el('span', 'meta', ld ? 'Unloading…' : 'Loading… (big models take a while)'));

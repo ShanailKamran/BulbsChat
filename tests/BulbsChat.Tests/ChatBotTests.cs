@@ -36,3 +36,16 @@ public class ChatBotTests
         Assert.Equal("sys\n\nq", Assert.Single(withUserFirst).Content);
     }
 }
+
+public class LlmMemoryCheckTests
+{
+    [Fact]
+    public void Refuses_a_model_bigger_than_free_memory_and_counts_loaded_models_as_free()
+    {
+        const long gb = 1_000_000_000;
+        // 35 GB model, 16 GB RAM + 2 GB VRAM free, 5 GB model loaded -> ~24 GB free < 36 GB needed
+        Assert.NotNull(BulbsChat.Web.Endpoints.LlmEndpoints.CheckMemory(35 * gb, 16 * 1024, 2 * 1024, 5 * gb));
+        // 5 GB model fits in the same situation
+        Assert.Null(BulbsChat.Web.Endpoints.LlmEndpoints.CheckMemory(5 * gb, 16 * 1024, 2 * 1024, 5 * gb));
+    }
+}
