@@ -553,3 +553,21 @@ dialog input[type=file]::file-selector-button {
     border: 1px solid var(--border-hi); background: var(--surface-2); color: var(--text); font: inherit;
 }
 .inline-row input:not([type=file]), .inline-row select { width: auto; }
+
+/* DM rows: the close ✕ sits beside the row (a button can't nest inside a button). */
+.dm-row { display: flex; align-items: center; gap: 0.15rem; }
+.dm-row .channel-item { flex: 1; min-width: 0; }
+.dm-close { opacity: 0.45; }
+.dm-row:hover .dm-close, .dm-close:focus-visible { opacity: 1; }
+@media (hover: none) { .dm-close { opacity: 0.8; } }
+
+/* Video/audio attachments and the GIF picker */
+video.msg-image { background: #000; }
+.msg-audio { display: block; margin-top: 0.35rem; max-width: min(100%, 360px); }
+.gif-btn { font-size: 0.7rem; font-weight: 700; letter-spacing: 0.04em; }
+.gif-modal { width: min(560px, 94vw); }
+.gif-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 0.4rem; max-height: 55vh; overflow-y: auto; }
+.gif-pick { padding: 0; border: 0; background: var(--surface-2); border-radius: 8px; overflow: hidden; cursor: pointer; aspect-ratio: 1; }
+.gif-pick img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.gif-pick:focus-visible { outline: 2px solid var(--accent, #e4b81b); outline-offset: 2px; }
+.gif-credit { margin-right: auto; font-size: 0.75rem; }

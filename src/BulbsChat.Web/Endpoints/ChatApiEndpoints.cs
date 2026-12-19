@@ -59,7 +59,7 @@ public static class ChatApiEndpoints
             return Results.Ok(new { me.DisplayName, me.StatusText });
         });
 
-        // Share an image in a channel: creates a message (caption or a camera glyph) with the image attached.
+        // Share an image, GIF, video or audio file in a channel: creates a message (caption or a camera glyph) with the file attached.
         api.MapPost("/channels/{channelId:guid}/images", async (
             Guid channelId,
             IFormFile file,
@@ -73,7 +73,7 @@ public static class ChatApiEndpoints
             if (!await chat.UserCanAccessChannelAsync(userId, channelId, ct))
                 throw new UnauthorizedAccessException("No access to this channel.");
 
-            var (fileName, contentType, sha) = await SaveImageAsync(file, uploadDir, await MaxBytes(chat, ct), ct);
+            var (fileName, contentType, sha) = await SaveImageAsync(file, uploadDir, await MaxBytes(chat, ct), ct, media: true);
             var text = string.IsNullOrWhiteSpace(caption) ? ImageOnlyContent : caption.Trim();
             var sent = await chat.SendMessageIdempotentAsync(userId, new SendMessageRequest(channelId, Guid.NewGuid(), text), ct);
             var att = await chat.AddAttachmentAsync(userId, sent.Message.Id, Path.GetFileName(file.FileName) is { Length: > 0 } n ? n[..Math.Min(n.Length, 255)] : fileName,
@@ -89,8 +89,46 @@ public static class ChatApiEndpoints
             return Results.NoContent();
         });
 
-        api.MapGet("/workspace", async (ClaimsPrincipal user, ChatService chat, CancellationToken ct) =>
-            Results.Ok(await chat.GetWorkspaceAsync(GetUserId(user), ct)));
+        api.MapGet("/workspace", async (ClaimsPrincipal user, ChatService chat, IConfiguration cfg, CancellationToken ct) =>
+            Results.Ok(await chat.GetWorkspaceAsync(GetUserId(user), ct) with { GifsEnabled = !string.IsNullOrEmpty(cfg["Giphy:ApiKey"]) }));
+
+        api.MapPost("/channels/{channelId:guid}/close", async (Guid channelId, ClaimsPrincipal user, ChatService chat, CancellationToken ct) =>
+        {
+            await chat.CloseDmAsync(GetUserId(user), channelId, ct);
+            return Results.NoContent();
+        });
+
+        // E2E keys: the public key is readable by any signed-in user, the wrapped private key only by its owner.
+        api.MapGet("/me/e2e", async (ClaimsPrincipal user, ChatService chat, CancellationToken ct) =>
+        {
+            var (pub, wrapped) = await chat.GetE2eKeysAsync(GetUserId(user), ct);
+            return Results.Ok(new { publicKey = pub, wrappedKey = wrapped });
+        });
+        api.MapPut("/me/e2e", async (E2eKeysRequest req, ClaimsPrincipal user, ChatService chat, CancellationToken ct) =>
+        {
+            await chat.SetE2eKeysAsync(GetUserId(user), req.PublicKey ?? "", req.WrappedKey ?? "", ct);
+            return Results.NoContent();
+        });
+        api.MapGet("/users/{userId:guid}/e2e", async (Guid userId, ChatService chat, CancellationToken ct) =>
+            Results.Ok(new { publicKey = (await chat.GetE2eKeysAsync(userId, ct)).PublicKey }));
+
+        // GIPHY search through the server so the API key stays private. Empty q = trending.
+        api.MapGet("/gifs", async (string? q, IConfiguration cfg, IHttpClientFactory http, CancellationToken ct) =>
+        {
+            var key = cfg["Giphy:ApiKey"];
+            if (string.IsNullOrEmpty(key)) return Results.Json(new { error = "GIF search isn't set up." }, statusCode: 404);
+            var url = string.IsNullOrWhiteSpace(q)
+                ? $"https://api.giphy.com/v1/gifs/trending?api_key={key}&limit=24&rating=pg-13"
+                : $"https://api.giphy.com/v1/gifs/search?api_key={key}&limit=24&rating=pg-13&q={Uri.EscapeDataString(q.Trim()[..Math.Min(q.Trim().Length, 50)])}";
+            using var doc = System.Text.Json.JsonDocument.Parse(await http.CreateClient().GetStringAsync(url, ct));
+            var gifs = doc.RootElement.GetProperty("data").EnumerateArray().Select(g => new
+            {
+                title = g.GetProperty("title").GetString(),
+                url = g.GetProperty("images").GetProperty("fixed_height").GetProperty("url").GetString(),
+                preview = g.GetProperty("images").GetProperty("fixed_height_small").GetProperty("url").GetString()
+            }).ToList();
+            return Results.Ok(gifs);
+        });
 
         api.MapGet("/presence", () => Results.Ok(ChatHub.OnlineUserIds));
 
@@ -358,16 +396,17 @@ public static class ChatApiEndpoints
     }
 
     // Validates size and magic bytes, then writes the file under a random name. Returns (name, content type, sha256).
-    private static async Task<(string FileName, string ContentType, string Sha256)> SaveImageAsync(IFormFile file, string dir, long maxBytes, CancellationToken ct)
+    private static async Task<(string FileName, string ContentType, string Sha256)> SaveImageAsync(IFormFile file, string dir, long maxBytes, CancellationToken ct, bool media = false)
     {
         if (file.Length == 0 || file.Length > maxBytes)
-            throw new ArgumentException($"Image must be {(maxBytes >= 1024 * 1024 ? $"{maxBytes / (1024 * 1024)} MB" : $"{maxBytes / 1024} KB")} or smaller.");
+            throw new ArgumentException($"{(media ? "File" : "Image")} must be {(maxBytes >= 1024 * 1024 ? $"{maxBytes / (1024 * 1024)} MB" : $"{maxBytes / 1024} KB")} or smaller.");
 
-        var head = new byte[12];
+        var head = new byte[16];
         await using (var s = file.OpenReadStream())
             await s.ReadAtLeastAsync(head, head.Length, throwOnEndOfStream: false, ct);
-        var ext = DetectImageExtension(head)
-            ?? throw new ArgumentException("Only PNG, JPEG, GIF or WebP images are allowed.");
+        var ext = (media ? DetectMediaExtension(head) : DetectImageExtension(head))
+            ?? throw new ArgumentException(media ? "Only images (PNG, JPEG, GIF, WebP), videos (MP4, WebM, MOV) or audio (MP3, M4A, OGG, WAV) are allowed."
+                : "Only PNG, JPEG, GIF or WebP images are allowed.");
 
         var fileName = $"{Guid.NewGuid():N}{ext}";
         await using (var dest = File.Create(Path.Combine(dir, fileName)))
@@ -375,7 +414,12 @@ public static class ChatApiEndpoints
             await src.CopyToAsync(dest, ct);
         await using var hashStream = file.OpenReadStream();
         var sha = Convert.ToHexStringLower(await SHA256.HashDataAsync(hashStream, ct));
-        var contentType = ext switch { ".png" => "image/png", ".jpg" => "image/jpeg", ".gif" => "image/gif", _ => "image/webp" };
+        var contentType = ext switch
+        {
+            ".png" => "image/png", ".jpg" => "image/jpeg", ".gif" => "image/gif", ".webp" => "image/webp",
+            ".mp4" => "video/mp4", ".mov" => "video/quicktime", ".webm" => "video/webm",
+            ".m4a" => "audio/mp4", ".ogg" => "audio/ogg", ".mp3" => "audio/mpeg", _ => "audio/wav"
+        };
         return (fileName, contentType, sha);
     }
 
@@ -386,6 +430,16 @@ public static class ChatApiEndpoints
         : h.Length >= 6 && (h[..6].SequenceEqual("GIF87a"u8) || h[..6].SequenceEqual("GIF89a"u8)) ? ".gif"
         : h.Length >= 12 && h[..4].SequenceEqual("RIFF"u8) && h[8..12].SequenceEqual("WEBP"u8) ? ".webp"
         : null;
+
+    // Images plus common video/audio containers, again by magic bytes.
+    public static string? DetectMediaExtension(ReadOnlySpan<byte> h) =>
+        DetectImageExtension(h)
+        ?? (h.Length >= 12 && h[4..8].SequenceEqual("ftyp"u8) ? (h[8..12].SequenceEqual("qt  "u8) ? ".mov" : h[8..11].SequenceEqual("M4A"u8) ? ".m4a" : ".mp4")
+        : h.Length >= 4 && h[0] == 0x1A && h[1] == 0x45 && h[2] == 0xDF && h[3] == 0xA3 ? ".webm"
+        : h.Length >= 4 && h[..4].SequenceEqual("OggS"u8) ? ".ogg"
+        : h.Length >= 3 && (h[..3].SequenceEqual("ID3"u8) || (h[0] == 0xFF && (h[1] & 0xE0) == 0xE0)) ? ".mp3"
+        : h.Length >= 12 && h[..4].SequenceEqual("RIFF"u8) && h[8..12].SequenceEqual("WAVE"u8) ? ".wav"
+        : null);
 
     private static Guid GetUserId(ClaimsPrincipal user) =>
         Guid.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)

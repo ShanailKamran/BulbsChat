@@ -80,7 +80,14 @@ public sealed class ChatService
             .OrderByDescending(c => c.LastMessageAt ?? c.CreatedAt)
             .ToListAsync(ct);
 
-        var dms = dmChannels.Select(c =>
+        // DMs this user closed, unless a message came in after they closed it.
+        var closed = (await _db.Database.SqlQuery<Guid>($"""
+            SELECT cc.channel_id AS "Value" FROM channel_closes cc
+            WHERE cc.user_id = {userId}
+              AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.channel_id = cc.channel_id AND m.created_at > cc.closed_at)
+            """).ToListAsync(ct)).ToHashSet();
+
+        var dms = dmChannels.Where(c => !closed.Contains(c.Id)).Select(c =>
         {
             var other = c.DmUserAId == userId ? c.DmUserB : c.DmUserA;
             var label = other is not null ? other.DisplayName : c.Name;
@@ -286,6 +293,9 @@ public sealed class ChatService
             _db.Channels.Add(existing);
             await _db.SaveChangesAsync(ct);
         }
+
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"DELETE FROM channel_closes WHERE user_id = {userId} AND channel_id = {existing.Id}", ct);
 
         return new ChannelSummaryDto(
             existing.Id,
@@ -713,6 +723,29 @@ public sealed class ChatService
     }
 
     // "Delete for me": any message the user can see; nobody else is affected.
+    // "Close chat" on a DM: hidden from this user's sidebar until someone sends a newer message.
+    public async Task CloseDmAsync(Guid userId, Guid channelId, CancellationToken ct = default)
+    {
+        if (!await _db.Channels.AnyAsync(c => c.Id == channelId && c.ChannelType == "dm" && (c.DmUserAId == userId || c.DmUserBId == userId), ct))
+            throw new KeyNotFoundException("DM not found.");
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"INSERT INTO channel_closes (user_id, channel_id) VALUES ({userId}, {channelId}) ON CONFLICT (user_id, channel_id) DO UPDATE SET closed_at = NOW()", ct);
+    }
+
+    public async Task<(string? PublicKey, string? WrappedKey)> GetE2eKeysAsync(Guid userId, CancellationToken ct = default) => (
+        await _db.Database.SqlQuery<string?>($"SELECT e2e_public_key AS \"Value\" FROM users WHERE id = {userId}").FirstOrDefaultAsync(ct),
+        await _db.Database.SqlQuery<string?>($"SELECT e2e_wrapped_key AS \"Value\" FROM users WHERE id = {userId}").FirstOrDefaultAsync(ct));
+
+    public async Task SetE2eKeysAsync(Guid userId, string publicKey, string wrappedKey, CancellationToken ct = default)
+    {
+        // Both are opaque base64 from the browser; only shape and size are checked here.
+        if (!System.Text.RegularExpressions.Regex.IsMatch(publicKey, "^[A-Za-z0-9+/=]{40,200}$") ||
+            !System.Text.RegularExpressions.Regex.IsMatch(wrappedKey, "^[A-Za-z0-9+/=]{8,40}\\.[A-Za-z0-9+/=]{40,1000}$"))
+            throw new ArgumentException("Bad key format.");
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"UPDATE users SET e2e_public_key = {publicKey}, e2e_wrapped_key = {wrappedKey} WHERE id = {userId}", ct);
+    }
+
     public async Task HideMessageForUserAsync(Guid userId, Guid messageId, CancellationToken ct = default)
     {
         var channelId = await _db.Messages.Where(m => m.Id == messageId).Select(m => (Guid?)m.ChannelId).FirstOrDefaultAsync(ct)

@@ -223,6 +223,19 @@ CREATE TABLE IF NOT EXISTS custom_emojis (
 CREATE UNIQUE INDEX IF NOT EXISTS ux_custom_emojis_scope_name
     ON custom_emojis (COALESCE(server_id, '00000000-0000-0000-0000-000000000000'::uuid), name);
 
+-- "Close chat": hides a DM from one user's sidebar until a newer message arrives.
+CREATE TABLE IF NOT EXISTS channel_closes (
+    user_id     UUID        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    channel_id  UUID        NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    closed_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, channel_id)
+);
+
+-- End-to-end encrypted DMs: the browser's ECDH P-256 public key (base64 raw) and its private key
+-- wrapped with AES-GCM under a key derived from the user's password in the browser. The server never sees either secret.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS e2e_public_key  VARCHAR(200);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS e2e_wrapped_key VARCHAR(1000);
+
 CREATE TABLE IF NOT EXISTS app_settings (
     key    VARCHAR(64) PRIMARY KEY,
     value  TEXT        NOT NULL

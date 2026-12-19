@@ -48,7 +48,8 @@ public sealed record WorkspaceDto(
     IReadOnlyList<PublicServerDto> DiscoverableServers,
     bool IsGlobalAdmin = false,
     int MaxUploadMb = 2,
-    IReadOnlyList<EmojiDto>? Emojis = null
+    IReadOnlyList<EmojiDto>? Emojis = null,
+    bool GifsEnabled = false
 );
 
 public sealed record MessageDto(
@@ -142,5 +143,7 @@ public sealed record SearchHitDto(
     DateTimeOffset ClientSentAt,
     float Rank
 );
+
+public sealed record E2eKeysRequest(string? PublicKey, string? WrappedKey);
 
 public sealed record AgentLoginRequest(string? UserName, string? Password);

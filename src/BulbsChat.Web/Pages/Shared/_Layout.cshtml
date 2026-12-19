@@ -4,6 +4,13 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>@ViewData["Title"] - BulbsChat</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/bulb-512.png" />
+    <meta name="theme-color" content="#1b1b24" />
+    <meta property="og:title" content="BulbsChat" />
+    <meta property="og:description" content="Chat with friends: servers, DMs, GIFs and an LLM or two." />
+    <meta property="og:image" content="https://bulbschat.tahaaleem.site/bulb-512.png" />
+    <meta name="twitter:card" content="summary" />
     <link rel="stylesheet" href="~/css/site.css" asp-append-version="true" />
 </head>
 <body class="@(ViewData["BodyClass"] ?? "")">
@@ -28,6 +35,22 @@
         </header>
     }
     @RenderBody()
+    <script src="~/js/e2e.js" asp-append-version="true"></script>
+    <script>
+        // Sign in/register: derive the E2E key from the password before the form posts (it never leaves the browser).
+        // Sign out: drop this device's private key.
+        document.addEventListener('submit', async (e) => {
+            const form = e.target;
+            if (form.dataset.e2eDone) return;
+            const pw = form.querySelector('input[name="Input.Password"]');
+            const logout = (form.getAttribute('action') || '').toLowerCase().includes('/account/logout');
+            if (!pw && !logout) return;
+            e.preventDefault();
+            form.dataset.e2eDone = '1';
+            try { logout ? await E2E.forget() : await E2E.stashPassword(pw.value); } catch { /* encryption just stays off */ }
+            form.submit();
+        });
+    </script>
     @await RenderSectionAsync("Scripts", required: false)
 </body>
 </html>

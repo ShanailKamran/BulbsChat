@@ -100,6 +100,13 @@ Outputs saved to `evidence/phase4/` (`01_citus_fragments.txt` through `06_mongod
 - Enter sends, Shift+Enter starts a new line, Up edits your last message, Esc cancels a reply.
 - Paste or drag an image into the chat to share it; links are clickable; `@username` highlights (and notifies, when the tab is in the background on HTTPS).
 - Green dot = online. Click your name in the bottom-left to set a display name and status.
+- 📎 shares images, GIFs, videos (MP4/WebM/MOV) and audio; the size limit is the admin panel's *Max upload* (1–25 MB, default 2).
+- **GIF** button searches GIPHY. It only shows when the server has a key: add `Giphy__ApiKey=<key>` to `/etc/bulbschat/llm.env` on node2 and restart `bulbschat` (free key at developers.giphy.com).
+- ✕ on a DM (or in the chat header) closes it; it comes back when a new message arrives or you open it again from **+ DM**.
+
+### End-to-end encrypted DMs
+
+DM text and image captions are encrypted in the browser (ECDH P-256 + AES-GCM); the database only holds `e2e1.…` ciphertext. Each user's private key is wrapped with a key derived from their password (PBKDF2 → HKDF) when they sign in, so any device they sign in on can read their DMs; signing out deletes the key from that browser. The DM header shows 🔒 or why it's 🔓. Limits: group channels, attached files and `/chat …` messages are not encrypted; anyone signed in from before this feature must sign out and in once; a password reset makes older DMs unreadable; server-side search can't find encrypted DMs.
 
 ### /chat bot
 

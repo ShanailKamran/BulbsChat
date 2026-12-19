@@ -20,6 +20,28 @@
 
     const $ = (id) => document.getElementById(id);
     const IMAGE_ONLY = '\u{1F4F7}'; // must match ChatApiEndpoints.ImageOnlyContent
+    const GIPHY_URL = /^https:\/\/media\d*\.giphy\.com\/\S+$/;
+    const MEDIA_TYPE = /^(image|video|audio)\//;
+
+    // Text to show for a message: DMs may hold E2E ciphertext, decrypted (and cached) in the background.
+    const txt = (m) => E2E.isSealed(m.content) ? E2E.peek(m.content) : m.content;
+    const dmPeer = (ch) => ch?.channelType === 'dm' ? state.users.get((ch.topic || '').replace(/^@/, '').toLowerCase()) : null;
+
+    // Encrypts DM text when both sides have keys. "/chat" stays readable so BulbsBot can answer it.
+    async function sealFor(ch, text) {
+        const peer = dmPeer(ch);
+        if (!peer || text.startsWith('/chat')) return text;
+        const sealed = await E2E.encryptFor(peer.id, text);
+        if (sealed && sealed.length > 4000) throw new Error('Too long for an encrypted message (about 2,800 characters max).');
+        return sealed ?? text;
+    }
+
+    async function e2eStatus(ch) {
+        if (!E2E.ready()) return '🔓 Not encrypted: sign out and back in to turn on encryption';
+        const peer = dmPeer(ch);
+        if (!peer) return '🔓 Not encrypted';
+        return await E2E.peerKey(peer.id).catch(() => null) ? '🔒 End-to-end encrypted' : `🔓 Not encrypted until ${ch.name} signs in again`;
+    }
 
     // crypto.randomUUID only exists on HTTPS/localhost; plain http://LAN-IP needs this fallback.
     const uuid = () => crypto.randomUUID?.() ??
@@ -51,6 +73,8 @@
         sendBtn: $('sendBtn'),
         attachBtn: $('attachBtn'),
         attachInput: $('attachInput'),
+        gifBtn: $('gifBtn'),
+        closeChatBtn: $('closeChatBtn'),
         jumpBtn: $('jumpBtn'),
         replyBar: $('replyBar'),
         replyText: $('replyText'),
@@ -207,6 +231,8 @@
         }
 
         const canMod = canManage(serverOfChannel(state.activeChannel?.id)) || state.workspace?.isGlobalAdmin;
+        // Re-rendering replaces the list; keep the existing <video>/<audio> nodes so playback isn't cut off.
+        const players = new Map([...els.messagesList.querySelectorAll('video,audio')].map(v => [v.dataset.key, v]));
         els.messagesList.innerHTML = state.messages.map((m, i) => {
             const isOwn = m.senderId === myId;
             const prev = state.messages[i - 1];
@@ -228,17 +254,23 @@
                    </div>` : '';
             const reactions = (m.reactions || []).length ? `<div class="reactions">${m.reactions.map(r =>
                 `<button type="button" class="reaction ${r.userIds.includes(myId) ? 'mine' : ''}" data-react="${escapeHtml(r.emoji)}" data-msg="${m.id}">${renderText(r.emoji)} ${r.userIds.length}</button>`).join('')}</div>` : '';
-            const images = (m.attachments || []).filter(a => a.contentType?.startsWith('image/')).map(a =>
-                `<a href="${escapeHtml(a.url)}" target="_blank" rel="noopener"><img class="msg-image" src="${escapeHtml(a.url)}" alt="${escapeHtml(a.fileName)}" loading="lazy"></a>`).join('');
-            const body = images && m.content === IMAGE_ONLY ? '' : `<div class="msg-body">${renderText(m.content)}</div>`;
+            const text = txt(m);
+            const images = (m.attachments || []).map(a => {
+                const u = escapeHtml(a.url), key = `${m.id}|${u}`;
+                return a.contentType?.startsWith('image/') ? `<a href="${u}" target="_blank" rel="noopener"><img class="msg-image" src="${u}" alt="${escapeHtml(a.fileName)}" loading="lazy"></a>`
+                    : a.contentType?.startsWith('video/') ? `<video class="msg-image" src="${u}" data-key="${key}" controls playsinline preload="metadata"></video>`
+                    : a.contentType?.startsWith('audio/') ? `<audio class="msg-audio" src="${u}" data-key="${key}" controls preload="none"></audio>` : '';
+            }).join('');
+            const gif = GIPHY_URL.test(text) ? `<img class="msg-image" src="${escapeHtml(text)}" alt="GIF" loading="lazy">` : '';
+            const body = gif || (images && m.content === IMAGE_ONLY) ? gif : `<div class="msg-body">${renderText(text)}</div>`;
             const parent = m.replyToMessageId && state.messages.find(p => p.id === m.replyToMessageId);
-            const replyHint = parent ? `<div class="msg-reply" data-jump-to="${parent.id}">↪ ${escapeHtml(parent.senderDisplayName)}: ${escapeHtml(parent.content.slice(0, 80))}</div>`
+            const replyHint = parent ? `<div class="msg-reply" data-jump-to="${parent.id}">↪ ${escapeHtml(parent.senderDisplayName)}: ${escapeHtml(txt(parent).slice(0, 80))}</div>`
                 : m.replyToMessageId ? '<div class="msg-reply">↪ an earlier message</div>' : '';
             const meta = cont ? '' : `<div class="msg-meta">
                         <span class="msg-sender">${escapeHtml(m.senderDisplayName)}</span>
                         <span class="msg-time">${formatTime(m.clientSentAt)}${editedTag}</span>
                     </div>`;
-            return `${divider}<article class="msg-card ${isOwn ? 'own' : ''} ${cont ? 'cont' : ''} ${!isOwn && mentionsMe(m.content) ? 'mentions-me' : ''}" data-msg-id="${m.id}" title="${cont ? formatTime(m.clientSentAt) : ''}">
+            return `${divider}<article class="msg-card ${isOwn ? 'own' : ''} ${cont ? 'cont' : ''} ${!isOwn && mentionsMe(text) ? 'mentions-me' : ''}" data-msg-id="${m.id}" title="${cont ? formatTime(m.clientSentAt) : ''}">
                 ${cont ? '<span class="avatar-spacer"></span>' : avatarHtml(m.senderId, m.senderDisplayName)}
                 <div class="msg-main">
                     ${replyHint}
@@ -252,6 +284,10 @@
                 ${picker}
             </article>`;
         }).join('');
+        for (const v of els.messagesList.querySelectorAll('video,audio')) {
+            const old = players.get(v.dataset.key);
+            if (old) v.replaceWith(old);
+        }
 
         if (scrollToBottom) {
             els.messagesWrap.scrollTop = els.messagesWrap.scrollHeight;
@@ -280,6 +316,7 @@
         els.currentUserRegion.textContent = `@${ws.currentUser.userName} · ${ws.currentUser.homeRegion}`;
         state.emojis = new Map((ws.emojis || []).map(e => [e.name, e.url]));
         $('openAdminBtn').hidden = !ws.isGlobalAdmin;
+        els.gifBtn.hidden = !ws.gifsEnabled;
 
         let html = '';
         for (const srv of ws.servers) {
@@ -317,10 +354,10 @@
                 const badge = unreadPill(dm.unreadCount);
                 const other = state.users.get((dm.topic || '').replace(/^@/, '').toLowerCase());
                 const dot = other ? `<span class="presence ${state.online.has(other.id) ? 'on' : ''}" title="${state.online.has(other.id) ? 'Online' : 'Offline'}"></span>` : '';
-                html += `<button type="button" class="channel-item ${active}" data-channel-id="${dm.id}">
+                html += `<div class="dm-row"><button type="button" class="channel-item ${active}" data-channel-id="${dm.id}">
                     <span>${dot}@ ${escapeHtml(dm.name)}</span>
                     ${badge}
-                </button>`;
+                </button><button type="button" class="tiny-btn dm-close" data-close-dm="${dm.id}" title="Close chat" aria-label="Close chat with ${escapeHtml(dm.name)}">✕</button></div>`;
             }
         }
         html += '</div>';
@@ -349,8 +386,14 @@
         return state.workspace.directMessages.find(x => x.id === id) || null;
     }
 
+    let e2eStarted = false, e2eRender;
     async function loadWorkspace(autoSelect = false) {
         state.workspace = await api('/api/workspace');
+        if (!e2eStarted) {
+            e2eStarted = true;
+            const redraw = () => { clearTimeout(e2eRender); e2eRender = setTimeout(() => renderMessages(isNearBottom()), 30); };
+            await E2E.init(state.workspace.currentUser.id, api, redraw).catch(err => console.warn('E2E off:', err));
+        }
         renderWorkspace();
         if (autoSelect && !state.activeChannel) {
             const first = state.workspace.servers[0]?.channels[0] || state.workspace.directMessages[0];
@@ -374,9 +417,12 @@
 
         els.activeChannelName.textContent = ch.channelType === 'dm' ? `@ ${ch.name}` : `# ${ch.name}`;
         els.activeChannelTopic.textContent = ch.topic || `${ch.regionCode} region`;
+        if (ch.channelType === 'dm') e2eStatus(ch).then(t => { if (state.activeChannel?.id === ch.id) els.activeChannelTopic.textContent = `${ch.topic} · ${t}`; });
         els.messageInput.disabled = false;
         els.sendBtn.disabled = false;
         els.attachBtn.disabled = false;
+        els.gifBtn.disabled = false;
+        els.closeChatBtn.hidden = false;
         toggleSidebar(false);
         renderWorkspace();
 
@@ -444,7 +490,7 @@
 
         conn.on('MessageReceived', async (msg) => {
             if (!state.avatars.has(msg.senderId)) await loadUsers().catch(() => {});
-            notifyIfNeeded(msg);
+            notifyIfNeeded(msg).catch(() => {});
             if (state.activeChannel?.id === msg.channelId) {
                 const mine = msg.senderId === state.workspace?.currentUser?.id;
                 const follow = mine || isNearBottom();
@@ -575,16 +621,41 @@
             if (!confirm('Leave this server?')) return;
             await api(`/api/servers/${leaveBtn.dataset.leaveServer}/leave`, { method: 'POST' });
             showToast('Left server.');
-            state.activeChannel = null;
-            els.activeChannelName.textContent = 'Select a channel';
-            els.activeChannelTopic.textContent = '';
-            els.messagesList.innerHTML = '';
-            els.messageInput.disabled = true;
-            els.sendBtn.disabled = true;
-            els.attachBtn.disabled = true;
+            clearActiveChannel();
             await loadWorkspace(true);
+            return;
         }
+        const closeDm = e.target.closest('[data-close-dm]');
+        if (closeDm) await closeChat(closeDm.dataset.closeDm);
     }
+
+    function clearActiveChannel() {
+        if (state.activeChannel && state.connection?.state === signalR.HubConnectionState.Connected)
+            state.connection.invoke('LeaveChannel', state.activeChannel.id).catch(() => {});
+        state.activeChannel = null;
+        state.messages = [];
+        setReply(null);
+        els.activeChannelName.textContent = 'Select a channel';
+        els.activeChannelTopic.textContent = '';
+        els.messagesList.innerHTML = '';
+        els.loadMoreRow.hidden = true;
+        els.messageInput.disabled = true;
+        els.sendBtn.disabled = true;
+        els.attachBtn.disabled = true;
+        els.gifBtn.disabled = true;
+        els.closeChatBtn.hidden = true;
+    }
+
+    // Closing a DM hides it from the sidebar until a new message arrives; closing a channel just leaves the view.
+    async function closeChat(channelId) {
+        if (findChannelById(channelId)?.channelType === 'dm')
+            await api(`/api/channels/${channelId}/close`, { method: 'POST' });
+        if (state.activeChannel?.id === channelId) clearActiveChannel();
+        await loadWorkspace(false);
+    }
+    els.closeChatBtn.addEventListener('click', () => {
+        if (state.activeChannel) closeChat(state.activeChannel.id).catch(err => showToast(err.message));
+    });
 
     els.composerForm.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -593,23 +664,52 @@
         if (!content) return;
         askNotificationPermission();
 
-        const payload = {
-            channelId: state.activeChannel.id,
-            clientMessageId: uuid(),
-            content,
-            replyToMessageId: state.replyTo?.id ?? null,
-            clientSentAt: new Date().toISOString()
-        };
         els.messageInput.value = '';
         autosize();
-        setReply(null);
         try {
-            await sendPayload(payload);
+            await sendText(content);
         } catch (err) {
             els.messageInput.value = content; // don't lose what they typed
             autosize();
             showToast(err.message);
         }
+    });
+
+    async function sendText(content) {
+        const payload = {
+            channelId: state.activeChannel.id,
+            clientMessageId: uuid(),
+            content: await sealFor(state.activeChannel, content),
+            replyToMessageId: state.replyTo?.id ?? null,
+            clientSentAt: new Date().toISOString()
+        };
+        setReply(null);
+        await sendPayload(payload);
+    }
+
+    // GIPHY picker: search through /api/gifs, send the picked GIF's URL as the message.
+    const gifDialog = $('gifDialog'), gifSearch = $('gifSearch'), gifResults = $('gifResults');
+    let gifTimer;
+    async function loadGifs() {
+        const list = await api(`/api/gifs?q=${encodeURIComponent(gifSearch.value.trim())}`);
+        gifResults.innerHTML = list.map(g => `<button type="button" class="gif-pick" data-gif="${escapeHtml(g.url)}" title="${escapeHtml(g.title || 'GIF')}">
+            <img src="${escapeHtml(g.preview)}" alt="${escapeHtml(g.title || 'GIF')}" loading="lazy"></button>`).join('') || '<p class="muted">No GIFs found.</p>';
+    }
+    els.gifBtn.addEventListener('click', () => {
+        gifSearch.value = '';
+        gifResults.innerHTML = '<p class="muted">Loading…</p>';
+        gifDialog.showModal();
+        loadGifs().catch(err => showToast(err.message));
+    });
+    gifSearch.addEventListener('input', () => {
+        clearTimeout(gifTimer);
+        gifTimer = setTimeout(() => loadGifs().catch(err => showToast(err.message)), 350);
+    });
+    gifResults.addEventListener('click', (e) => {
+        const pick = e.target.closest('[data-gif]');
+        if (!pick || !state.activeChannel || !GIPHY_URL.test(pick.dataset.gif)) return;
+        gifDialog.close();
+        sendText(pick.dataset.gif).catch(err => showToast(err.message));
     });
 
     els.messageInput.addEventListener('input', () => {
@@ -643,7 +743,7 @@
         state.replyTo = msg;
         els.replyBar.hidden = !msg;
         if (msg) {
-            els.replyText.textContent = `Replying to ${msg.senderDisplayName}: ${msg.content.slice(0, 80)}`;
+            els.replyText.textContent = `Replying to ${msg.senderDisplayName}: ${txt(msg).slice(0, 80)}`;
             els.messageInput.focus();
         }
     }
@@ -675,12 +775,13 @@
         if ('Notification' in window && Notification.permission === 'default' && window.isSecureContext)
             Notification.requestPermission().catch(() => {});
     }
-    function notifyIfNeeded(msg) {
+    async function notifyIfNeeded(msg) {
         if (!document.hidden || msg.senderId === state.workspace?.currentUser?.id) return;
         if (!('Notification' in window) || Notification.permission !== 'granted') return;
         const isDm = state.workspace?.directMessages.some(d => d.id === msg.channelId);
-        if (!isDm && !mentionsMe(msg.content)) return;
-        const n = new Notification(msg.senderDisplayName, { body: msg.content.slice(0, 140), tag: msg.channelId });
+        const text = E2E.isSealed(msg.content) ? (await E2E.open(msg.content)) ?? '🔒 Encrypted message' : msg.content;
+        if (!isDm && !mentionsMe(text)) return;
+        const n = new Notification(msg.senderDisplayName, { body: text.slice(0, 140), tag: msg.channelId });
         n.onclick = () => { window.focus(); selectChannel(msg.channelId); n.close(); };
     }
 
@@ -788,15 +889,15 @@
 
     function openEdit(msg) {
         els.editMessageForm.elements.messageId.value = msg.id;
-        els.editMessageForm.elements.content.value = msg.content;
+        els.editMessageForm.elements.content.value = txt(msg);
         els.editMessageDialog.showModal();
     }
 
     els.editMessageForm.addEventListener('submit', async (e) => {
         e.preventDefault();
         const messageId = els.editMessageForm.elements.messageId.value;
-        const content = els.editMessageForm.elements.content.value.trim();
         try {
+            const content = await sealFor(state.activeChannel, els.editMessageForm.elements.content.value.trim());
             if (state.connection?.state === signalR.HubConnectionState.Connected) {
                 await state.connection.invoke('EditMessage', messageId, content);
             } else {
@@ -921,7 +1022,7 @@
         shareImage(file);
     });
     els.messageInput.addEventListener('paste', (e) => {
-        const file = [...(e.clipboardData?.files || [])].find(f => f.type.startsWith('image/'));
+        const file = [...(e.clipboardData?.files || [])].find(f => MEDIA_TYPE.test(f.type));
         if (file) { e.preventDefault(); shareImage(file); }
     });
     const chatMain = document.querySelector('.chat-main');
@@ -933,18 +1034,19 @@
         e.preventDefault();
         dragDepth = 0;
         chatMain.classList.remove('drop-target');
-        const file = [...(e.dataTransfer?.files || [])].find(f => f.type.startsWith('image/'));
+        const file = [...(e.dataTransfer?.files || [])].find(f => MEDIA_TYPE.test(f.type));
         if (file) shareImage(file);
     });
 
     async function shareImage(file) {
         if (!file || !state.activeChannel) return;
-        if (file.size > maxUploadBytes()) { showToast(`Image must be ${state.workspace.maxUploadMb} MB or smaller.`); return; }
-        const fd = new FormData();
-        fd.append('file', file);
-        fd.append('caption', els.messageInput.value.trim());
+        if (file.size > maxUploadBytes()) { showToast(`Files must be ${state.workspace.maxUploadMb} MB or smaller.`); return; }
         els.attachBtn.disabled = true;
         try {
+            const fd = new FormData();
+            fd.append('file', file);
+            const caption = els.messageInput.value.trim();
+            fd.append('caption', caption && await sealFor(state.activeChannel, caption));
             const res = await fetch(`/api/channels/${state.activeChannel.id}/images`, { method: 'POST', body: fd });
             const body = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(body.error || `Upload failed (${res.status})`);
